@@ -14,7 +14,7 @@ final class Expr
         $at = 0;
         while ($at < $n) {
             if (strspn($src, " \t\n\r\x0B\f", $at) === $n - $at) break;
-            if (!preg_match($re, $src, $m, 0, $at)) throw new TemplateError('Cannot read the expression at: ' . substr($src, $at, 40));
+            if (!preg_match($re, $src, $m, 0, $at)) throw new TemplateSyntaxError('Cannot read the expression at: ' . substr($src, $at, 40));
             $at += strlen($m[0]);
             if (($m['num'] ?? '') !== '') $this->t[] = ['num', str_contains($m['num'], '.') || stripos($m['num'], 'e') !== false ? (float)$m['num'] : (int)$m['num']];
             elseif (($m['str'] ?? '') !== '') $this->t[] = ['str', self::unquote($m['str'])];
@@ -43,7 +43,7 @@ final class Expr
 
     public function end(): void
     {
-        if ($this->i < count($this->t)) throw new TemplateError('Unexpected ' . json_encode($this->t[$this->i][1]) . ' in an expression');
+        if ($this->i < count($this->t)) throw new TemplateSyntaxError('Unexpected ' . json_encode($this->t[$this->i][1]) . ' in an expression');
     }
 
     private function peek(int $o = 0): ?array { return $this->t[$this->i + $o] ?? null; }
@@ -57,7 +57,7 @@ final class Expr
 
     public function need(string $type, ?string $v = null): array
     {
-        return $this->accept($type, $v) ?? throw new TemplateError("Expected $type " . ($v ?? '') . ', found ' . json_encode($this->peek()[1] ?? 'the end'));
+        return $this->accept($type, $v) ?? throw new TemplateSyntaxError("Expected $type " . ($v ?? '') . ', found ' . json_encode($this->peek()[1] ?? 'the end'));
     }
 
     /** a full expression; $ternary false: without "if ... else" (a for's iterable, which an "if" filter may follow) */
@@ -200,7 +200,7 @@ final class Expr
 
     private function primary(): array
     {
-        $p = $this->peek() ?? throw new TemplateError('An expression ends too early');
+        $p = $this->peek() ?? throw new TemplateSyntaxError('An expression ends too early');
         $this->i++;
         if ($p[0] === 'num' || $p[0] === 'str') {
             $v = $p[1];
@@ -237,6 +237,6 @@ final class Expr
             }
             return ['dict', $pairs];
         }
-        throw new TemplateError("Unexpected '{$p[1]}' in an expression");
+        throw new TemplateSyntaxError("Unexpected '{$p[1]}' in an expression");
     }
 }

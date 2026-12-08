@@ -94,7 +94,7 @@ final class Runtime
     /** a call of a template value with positional and named arguments */
     public function call(mixed $f, array $args, string $what): mixed
     {
-        if (!$f instanceof JCallable) throw new TemplateError("$what is " . ($f instanceof JUndefined ? 'undefined' : 'not callable'));
+        if (!$f instanceof JCallable) throw new UndefinedError("$what is " . ($f instanceof JUndefined ? 'undefined' : 'not callable'));
         return ($f->fn)(...$args);
     }
 
@@ -136,7 +136,7 @@ final class Runtime
             if (array_key_exists($name, $o->items)) return $o->items[$name];
             return $this->method($o, $name) ?? new JUndefined($name);
         }
-        if ($o instanceof JUndefined) throw new TemplateError("'" . ($o->name ?: 'value') . "' is undefined (its attribute '$name')");
+        if ($o instanceof JUndefined) throw new UndefinedError("'" . ($o->name ?: 'value') . "' is undefined (its attribute '$name')");
         if ($o instanceof JNamespace) return array_key_exists($name, $o->items) ? $o->items[$name] : new JUndefined($name);
         if (is_array($o) && preg_match('/^\d+$/', $name)) return $o[(int)$name] ?? new JUndefined($name);
         return $this->method($o, $name) ?? new JUndefined($name);
@@ -144,7 +144,7 @@ final class Runtime
 
     public function item(mixed $o, mixed $k): mixed
     {
-        if ($o instanceof JUndefined) throw new TemplateError("'" . ($o->name ?: 'value') . "' is undefined (its item " . self::repr($k) . ')');
+        if ($o instanceof JUndefined) throw new UndefinedError("'" . ($o->name ?: 'value') . "' is undefined (its item " . self::repr($k) . ')');
         if ($o instanceof JDict) {
             $key = is_string($k) ? $k : self::key($k);
             return array_key_exists($key, $o->items) ? $o->items[$key] : new JUndefined(is_string($k) ? $k : '');
@@ -312,7 +312,7 @@ final class Runtime
         if ($op === '+') {
             if (is_string($a) && is_string($b)) return $a . $b;
             if (is_array($a) && is_array($b)) return [...$a, ...$b];
-            if ($a instanceof JUndefined || $b instanceof JUndefined) throw new TemplateError('An undefined value in +');
+            if ($a instanceof JUndefined || $b instanceof JUndefined) throw new UndefinedError('An undefined value in +');
             if (is_string($a) || is_string($b)) throw new TemplateError('can only concatenate str (not "' . self::typeName(is_string($a) ? $b : $a) . '") to str');
         }
         if ($op === '*' && (is_string($a) || is_array($a)) && is_int($b)) return is_string($a) ? str_repeat($a, max(0, $b)) : array_merge(...array_fill(0, max(0, $b), $a) ?: [[]]);
@@ -446,7 +446,7 @@ final class Runtime
         [$item, $kv] = $sep ?? ($indent === null ? [', ', ': '] : [',', ': ']);
         $nl = $indent === null ? '' : "\n" . str_repeat(' ', $indent * ($level + 1));
         $end = $indent === null ? '' : "\n" . str_repeat(' ', $indent * $level);
-        if ($v instanceof JUndefined) throw new TemplateError('Object of type Undefined is not JSON serializable');
+        if ($v instanceof JUndefined) throw new UndefinedError('Object of type Undefined is not JSON serializable');
         if ($v === null) return 'null';
         if ($v === true) return 'true';
         if ($v === false) return 'false';
@@ -593,7 +593,7 @@ final class Runtime
                 if (isset($a[1]) && $chunks) while (count($chunks[count($chunks) - 1]) < (int)$a[0]) $chunks[count($chunks) - 1][] = $a[1];
                 return $chunks;
         }
-        throw new TemplateError("No filter named '$name'");
+        throw new TemplateSyntaxError("No filter named '$name'");
     }
 
     public function test(string $name, mixed $v, array $a): bool
@@ -628,7 +628,7 @@ final class Runtime
             'lower' => is_string($v) && mb_strtolower($v) === $v,
             'upper' => is_string($v) && mb_strtoupper($v) === $v,
             'startingwith' => is_string($v) && str_starts_with($v, (string)$a[0]),
-            default => throw new TemplateError("No test named '$name'"),
+            default => throw new TemplateSyntaxError("No test named '$name'"),
         };
     }
 

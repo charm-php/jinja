@@ -3,3 +3,4 @@
 /.phpunit.cache/
 /research/venv/
 /research/__pycache__/
+/research/src/

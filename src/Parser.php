@@ -15,7 +15,7 @@ final class Parser
         try {
             $this->lex();
             $nodes = $this->block([]);
-            if ($this->at < count($this->toks)) throw new TemplateError('Unexpected {% ' . $this->toks[$this->at][1] . ' %}');
+            if ($this->at < count($this->toks)) throw new TemplateSyntaxError('Unexpected {% ' . $this->toks[$this->at][1] . ' %}');
             return $nodes;
         } catch (TemplateError $e) {
             $e->templateLine ??= $this->line;
@@ -47,7 +47,7 @@ final class Parser
             $left = ($k < $n && ($s[$k] === '-' || $s[$k] === '+')) ? $s[$k++] : '';
             if ($kind === '#') {
                 $e = strpos($s, '#}', $k);
-                if ($e === false) throw new TemplateError('Unclosed comment');
+                if ($e === false) throw new TemplateSyntaxError('Unclosed comment');
                 $right = $s[$e - 1] === '-' ? '-' : '';
                 $raw[] = ['comment', '', $left, $right, $j];
                 $i = $e + 2;
@@ -65,14 +65,14 @@ final class Parser
                 if (substr_compare($s, $close, $e, 2) === 0) break;
                 if (($c === '-' || $c === '+') && $e + 2 < $n && substr_compare($s, $close, $e + 1, 2) === 0) break;
             }
-            if ($e >= $n) throw new TemplateError("Unclosed tag at byte $j");
+            if ($e >= $n) throw new TemplateSyntaxError("Unclosed tag at byte $j");
             $right = '';
             if ($s[$e] === '-' || $s[$e] === '+') { $right = $s[$e]; $inner = substr($s, $k, $e - $k); $e++; }
             else $inner = substr($s, $k, $e - $k);
             $raw[] = [$kind === '{' ? 'var' : 'stmt', trim($inner), $left, $right, $j];
             $i = $e + 2;
             if ($kind === '%' && trim($inner, " \t\n\r-+") === 'raw') {   // {% raw %}...{% endraw %}: the text between is not parsed
-                if (!preg_match('/\{%[-+]?\s*endraw\s*[-+]?%\}/', $s, $m, PREG_OFFSET_CAPTURE, $i)) throw new TemplateError('Missing {% endraw %}');
+                if (!preg_match('/\{%[-+]?\s*endraw\s*[-+]?%\}/', $s, $m, PREG_OFFSET_CAPTURE, $i)) throw new TemplateSyntaxError('Missing {% endraw %}');
                 if ($m[0][1] > $i) $raw[] = ['text', substr($s, $i, $m[0][1] - $i), '', '', $i];
                 $i = $m[0][1];
             }
@@ -138,7 +138,7 @@ final class Parser
                     $branches = [[(new Expr($rest))->whole(), $this->block(['elif', 'else', 'endif'])]];
                     $else = [];
                     while (true) {
-                        [, $sv] = $this->toks[$this->at] ?? throw new TemplateError('{% if %} without {% endif %}');
+                        [, $sv] = $this->toks[$this->at] ?? throw new TemplateSyntaxError('{% if %} without {% endif %}');
                         $this->at++;
                         if (str_starts_with($sv, 'elif')) { $branches[] = [(new Expr(trim(substr($sv, 4))))->whole(), $this->block(['elif', 'else', 'endif'])]; continue; }
                         if (str_starts_with($sv, 'else')) { $else = $this->block(['endif']); $this->at++; }
@@ -147,9 +147,9 @@ final class Parser
                     $out[] = ['if', $branches, $else];
                     break;
                 case 'for':
-                    if (!preg_match('/^(.+?)\s+in\s+(.+)$/s', $rest, $m)) throw new TemplateError("Bad {% for $rest %}");
+                    if (!preg_match('/^(.+?)\s+in\s+(.+)$/s', $rest, $m)) throw new TemplateSyntaxError("Bad {% for $rest %}");
                     $targets = array_map('trim', explode(',', trim($m[1], '() ')));
-                    foreach ($targets as $t) if (!preg_match('/^\w+$/', $t)) throw new TemplateError("Unsupported loop target '$t' (nested unpacking)");
+                    foreach ($targets as $t) if (!preg_match('/^\w+$/', $t)) throw new TemplateSyntaxError("Unsupported loop target '$t' (nested unpacking)");
                     $e = new Expr($m[2]);
                     $iter = $e->expr(false);
                     $cond = $e->accept('name', 'if') ? $e->expr() : null;
@@ -165,23 +165,23 @@ final class Parser
                         $out[] = ['set', array_map('trim', explode(',', $m[1])), (new Expr($m[2]))->whole()];
                     } else {   // a block set
                         $name = trim($rest);
-                        if (!preg_match('/^\w+$/', $name)) throw new TemplateError("Bad {% set $rest %}");
+                        if (!preg_match('/^\w+$/', $name)) throw new TemplateSyntaxError("Bad {% set $rest %}");
                         $body = $this->block(['endset']);
                         $this->at++;
                         $out[] = ['setblock', $name, $body];
                     }
                     break;
                 case 'macro':
-                    if (!preg_match('/^(\w+)\s*\((.*)\)\s*$/s', $rest, $m)) throw new TemplateError("Bad {% macro $rest %}");
+                    if (!preg_match('/^(\w+)\s*\((.*)\)\s*$/s', $rest, $m)) throw new TemplateSyntaxError("Bad {% macro $rest %}");
                     $params = $this->params($m[2]);
                     $body = $this->block(['endmacro']);
                     $this->at++;
                     $out[] = ['macro', $m[1], $params, $body];
                     break;
                 case 'call':
-                    if (!preg_match('/^(?:\((.*?)\)\s*)?(\w+\s*\(.*\))$/s', $rest, $m)) throw new TemplateError("Bad {% call $rest %}");
+                    if (!preg_match('/^(?:\((.*?)\)\s*)?(\w+\s*\(.*\))$/s', $rest, $m)) throw new TemplateSyntaxError("Bad {% call $rest %}");
                     $call = (new Expr($m[2]))->whole();
-                    if ($call[0] !== 'call') throw new TemplateError("Bad {% call $rest %}");
+                    if ($call[0] !== 'call') throw new TemplateSyntaxError("Bad {% call $rest %}");
                     $params = $this->params($m[1]);
                     $body = $this->block(['endcall']);
                     $this->at++;
@@ -193,7 +193,7 @@ final class Parser
                     $out[] = ['filterblock', (new Expr('__filtered__ | ' . $rest))->whole(), '__filtered__', $body];
                     break;
                 case 'block':
-                    if (!preg_match('/^(\w+)$/', $rest, $m)) throw new TemplateError("Unsupported {% block $rest %} (scoped blocks are not supported)");
+                    if (!preg_match('/^(\w+)$/', $rest, $m)) throw new TemplateSyntaxError("Unsupported {% block $rest %} (scoped blocks are not supported)");
                     $body = $this->block(['endblock']);
                     $this->at++;
                     $out[] = ['block', $m[1], $body];
@@ -204,18 +204,18 @@ final class Parser
                 case 'include':
                     $ignore = (bool)preg_match('/\s+ignore\s+missing(?=\s|$)/', $rest);
                     $rest = trim(preg_replace(['/\s+ignore\s+missing(?=\s|$)/', '/\s+with\s+context\s*$/'], '', $rest));
-                    if (preg_match('/\s+without\s+context\s*$/', $rest)) throw new TemplateError('{% include ... without context %} is not supported');
+                    if (preg_match('/\s+without\s+context\s*$/', $rest)) throw new TemplateSyntaxError('{% include ... without context %} is not supported');
                     $out[] = ['include', (new Expr($rest))->whole(), $ignore];
                     break;
                 case 'import':
-                    if (!preg_match('/^(.+?)\s+as\s+(\w+)(?:\s+with(?:out)?\s+context)?$/s', $rest, $m)) throw new TemplateError("Bad {% import $rest %}");
+                    if (!preg_match('/^(.+?)\s+as\s+(\w+)(?:\s+with(?:out)?\s+context)?$/s', $rest, $m)) throw new TemplateSyntaxError("Bad {% import $rest %}");
                     $out[] = ['import', (new Expr($m[1]))->whole(), $m[2]];
                     break;
                 case 'from':
-                    if (!preg_match('/^(.+?)\s+import\s+(.+?)(?:\s+with(?:out)?\s+context)?$/s', $rest, $m)) throw new TemplateError("Bad {% from $rest %}");
+                    if (!preg_match('/^(.+?)\s+import\s+(.+?)(?:\s+with(?:out)?\s+context)?$/s', $rest, $m)) throw new TemplateSyntaxError("Bad {% from $rest %}");
                     $pairs = [];
                     foreach (explode(',', $m[2]) as $item) {
-                        if (!preg_match('/^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/', $item, $q)) throw new TemplateError("Bad {% from $rest %}");
+                        if (!preg_match('/^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/', $item, $q)) throw new TemplateSyntaxError("Bad {% from $rest %}");
                         $pairs[] = [$q[1], $q[2] ?? $q[1]];
                     }
                     $out[] = ['from', (new Expr($m[1]))->whole(), $pairs];
@@ -233,11 +233,11 @@ final class Parser
                     $out[] = ['do', (new Expr($rest))->whole()];
                     break;
                 default:
-                    throw new TemplateError("Unsupported tag {% $v %}");
+                    throw new TemplateSyntaxError("Unsupported tag {% $v %}");
             }
             if (count($out) > $before) $out[$before]['line'] = $line;
         }
-        if ($ends) throw new TemplateError('Missing {% ' . $ends[count($ends) - 1] . ' %}');
+        if ($ends) throw new TemplateSyntaxError('Missing {% ' . $ends[count($ends) - 1] . ' %}');
         return $out;
     }
 }

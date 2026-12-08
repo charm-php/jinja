@@ -119,14 +119,14 @@ final class Environment
         $loader = $this->loader;
         if ($loader instanceof Stamped && !$this->strictReload) {
             $stamp = $this->autoReload ? $loader->stamp($name) : '';
-            if ($stamp === null) return $ignoreMissing ? null : throw new TemplateError("Template '$name' not found");
+            if ($stamp === null) return $ignoreMissing ? null : throw new TemplateNotFound("Template '$name' not found");
             $key = sha1(self::VERSION . $this->options() . "\0file\0" . $loader->identity() . "\0$name\0$stamp");
-            return $this->compiled[$key] ??= $this->compile($key, fn() => $loader->source($name) ?? throw new TemplateError("Template '$name' not found"));
+            return $this->compiled[$key] ??= $this->compile($key, fn() => $loader->source($name) ?? throw new TemplateNotFound("Template '$name' not found"));
         }
         $source = $loader?->source($name);
         if ($source === null) {
             if ($ignoreMissing) return null;
-            throw new TemplateError("Template '$name' not found" . ($loader === null ? ' (the environment has no loader)' : ''));
+            throw new TemplateNotFound("Template '$name' not found" . ($loader === null ? ' (the environment has no loader)' : ''));
         }
         return $this->fromString($source);
     }
