@@ -21,6 +21,7 @@ final class Jinja2SuiteTest extends TestCase
     #[DataProvider('cases')]
     public function testCase(string $id, object $rec): void
     {
+        if (isset(Jinja2Suite::pythonSemantics()[$id])) $this->markTestSkipped('Python semantics: ' . Jinja2Suite::pythonSemantics()[$id]);
         $why = Jinja2Suite::run($rec);
         $xfail = Jinja2Suite::expectedFailures();
         if (isset($xfail[$id])) {

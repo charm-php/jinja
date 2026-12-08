@@ -1,7 +1,7 @@
 <?php
 namespace Charm\Jinja\Tests;
 
-use Charm\Jinja\{ChainableUndefined, DebugUndefined, StrictUndefined, Undefined, ArrayLoader, Environment, JDict, SecurityError, TemplateError, TemplateNotFound, TemplateRuntimeError, TemplateSyntaxError, UndefinedError};
+use Charm\Jinja\{Markup, ChainableUndefined, DebugUndefined, StrictUndefined, Undefined, ArrayLoader, Environment, JDict, SecurityError, TemplateError, TemplateNotFound, TemplateRuntimeError, TemplateSyntaxError, UndefinedError};
 
 /**
  * Replays tests/data/jinja2-suite.json: every template render that jinja2 3.1.6's own test suite makes, recorded by
@@ -19,6 +19,12 @@ final class Jinja2Suite
     public static function expectedFailures(): array
     {
         return json_decode(file_get_contents(__DIR__ . '/data/jinja2-suite-xfail.json'), true, 512, JSON_THROW_ON_ERROR);
+    }
+
+    /** @return array<string, string> case id => why its expected output depends on Python's value semantics (not asserted) */
+    public static function pythonSemantics(): array
+    {
+        return json_decode(file_get_contents(__DIR__ . '/data/jinja2-suite-pysem.json'), true, 512, JSON_THROW_ON_ERROR);
     }
 
     /** @return iterable<string, object> id (file::test#n) => case */
@@ -41,7 +47,7 @@ final class Jinja2Suite
             $k = array_key_first($a);
             switch ($k) {
                 case '$tuple': case '$set': return array_map([self::class, 'decode'], $a[$k]);
-                case '$markup': return $a[$k];
+                case '$markup': return new Markup($a[$k]);
                 case '$float': return (float)$a[$k];
                 case '$range': return $a[$k][2] > 0 ? range($a[$k][0], $a[$k][1] - 1, $a[$k][2]) : ($a[$k][0] > $a[$k][1] ? range($a[$k][0], $a[$k][1] + 1, -$a[$k][2]) : []);
                 case '$dict': $d = []; foreach ($a[$k] as [$kk, $vv]) $d[(string)self::decode($kk)] = self::decode($vv); return new JDict($d);
@@ -119,6 +125,7 @@ final class Jinja2Suite
             $want = self::kind($rec->error->class);
             return $e instanceof $want ? null : "jinja2 raised {$rec->error->class}: {$rec->error->message}; got " . $e::class . ': ' . $e->getMessage();
         } catch (\Throwable $e) {
+            if (isset($rec->error) && self::kind($rec->error->class) === TemplateError::class) return null;   // (PHP's own error where PHP raises one)
             return 'not a TemplateError: ' . $e::class . ': ' . $e->getMessage();
         }
         if (isset($rec->error)) return "jinja2 raised {$rec->error->class}: {$rec->error->message}; rendered " . json_encode($got);

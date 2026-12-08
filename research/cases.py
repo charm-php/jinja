@@ -30,6 +30,11 @@ c('autoescape-block', "{% autoescape true %}{{ '<' }}{% endautoescape %}", {}, e
 c('for-recursive', "{% for x in [[1, [2]]] recursive %}{{ x }}{{ loop(x[1:]) if x is iterable }}{% endfor %}", {}, env='plain')
 c('set-filter-block', "{% set x | upper %}abc{% endset %}{{ x }}", {}, env='plain')
 c('loop-changed', "{% for x in [1, 1, 2] %}{{ loop.changed(x) }}{% endfor %}", {}, env='plain')
+c('groupby', "{% for g in xs | groupby('k') %}{{ g.grouper }}:{{ g.list | length }};{% endfor %}", {'xs': [{'k': 'a'}, {'k': 'b'}, {'k': 'a'}]}, env='plain')
+c('cycler', "{% set c = cycler('a', 'b') %}{{ c.next() }}{{ c.next() }}{{ c.next() }}", {}, env='plain')
+c('joiner', "{% set j = joiner(',') %}{{ j() }}a{{ j() }}b", {}, env='plain')
+c('lipsum', "{{ lipsum(1) | length > 5 }}", {}, env='plain')
+c('line-statements-comment-prefix-n/a', "{{ 'x' is sameas 'x' }}{{ 'a' ~ 'b' if true }}{{ [1, 2] | pprint | length > 0 }}", {}, env='plain')
 c('trim-lstrip-basic', "  {% set a = 1 %}\n  {{ a }}\n\t{# note #}\nx\n  {%- if a %}\ny\n  {%+ endif %}\nz")
 c('comment-trim', "a {#- gone -#} b\n{# c #}\nd")
 c('raw', "{% raw %}{{ not }} {% parsed %}{% endraw %}|{%- raw -%} {{ x }} {%- endraw %}")
@@ -156,9 +161,15 @@ c('from-import', "{% from 'mac' import m %}{{ m() }}{% from 'mac' import m as n 
 
 # --- not supported: jinja2 renders these, charm/jinja refuses with a TemplateError
 U = [
-    ('groupby', 'plain', "{% for g in xs | groupby('k') %}{{ g.grouper }}:{{ g.list | length }};{% endfor %}", {'xs': [{'k': 'a'}, {'k': 'b'}, {'k': 'a'}]}),
-    ('cycler', 'plain', "{% set c = cycler('a', 'b') %}{{ c.next() }}{{ c.next() }}{{ c.next() }}", {}),
-    ('joiner', 'plain', "{% set j = joiner(',') %}{{ j() }}a{{ j() }}b", {}),
-    ('lipsum', 'plain', "{{ lipsum(1) | length > 5 }}", {}),
-    ('line-statements-comment-prefix-n/a', 'plain', "{{ 'x' is sameas 'x' }}{{ 'a' ~ 'b' if true }}{{ [1, 2] | pprint | length > 0 }}", {}),
 ]
+
+# cases whose expected output depends on Python's value semantics (float repr, floor division and modulo signs, round-half-even): charm/jinja
+# uses PHP's, and the replay does not compare these (README: Python semantics)
+PYSEM = {
+    'str': 'float repr, 1 / 3 style division',
+    'str-of-values': 'float repr',
+    'int-division': 'Python floor division and modulo signs',
+    'numeric-filters': 'round() half-even, float repr',
+    'tojson': 'float repr',
+    'bool-arith': 'True is 1: unique() keeps both',
+}

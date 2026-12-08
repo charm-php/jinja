@@ -16,7 +16,14 @@ final class Expr
             if (strspn($src, " \t\n\r\x0B\f", $at) === $n - $at) break;
             if (!preg_match($re, $src, $m, 0, $at)) throw new TemplateSyntaxError('Cannot read the expression at: ' . substr($src, $at, 40));
             $at += strlen($m[0]);
-            if (($m['num'] ?? '') !== '') $this->t[] = ['num', self::number($m['num'])];
+            if (($m['num'] ?? '') !== '') {
+                $num = $m['num'];
+                if ((end($this->t) ?: null) === ['op', '.'] && preg_match('/^\d+/', $num, $mm) && $mm[0] !== $num) {   // (after a dot: x.0.1 is two indexes)
+                    $at -= strlen($num) - strlen($mm[0]);
+                    $num = $mm[0];
+                }
+                $this->t[] = ['num', self::number($num)];
+            }
             elseif (($m['str'] ?? '') !== '') $this->t[] = ['str', self::unquote($m['str'])];
             elseif (($m['name'] ?? '') !== '') $this->t[] = ['name', $m['name']];
             else $this->t[] = ['op', $m['op']];
@@ -43,9 +50,22 @@ final class Expr
 
     public function whole(): array
     {
-        $e = $this->expr();
+        $e = $this->tuple();
         $this->end();
         return $e;
+    }
+
+    /** an expression, or several separated by commas (a tuple, as a list) */
+    public function tuple(bool $ternary = true): array
+    {
+        $e = $this->expr($ternary);
+        if ($this->peek() !== ['op', ',']) return $e;
+        $items = [$e];
+        while ($this->accept('op', ',')) {
+            if ($this->atEnd() || ($this->peek()[0] === 'name' && in_array($this->peek()[1], ['recursive', 'if', 'in'], true))) break;
+            $items[] = $this->expr($ternary);
+        }
+        return ['list', $items];
     }
 
     public function end(): void
@@ -199,6 +219,7 @@ final class Expr
                 elseif (($q = $this->peek()) && (in_array($q[0], ['num', 'str'], true) || ($q[0] === 'op' && in_array($q[1], ['[', '{'], true))
                     || ($q[0] === 'name' && !in_array($q[1], ['and', 'or', 'not', 'if', 'else', 'in', 'is'], true)))) $args = [$this->postfix($this->primary())];   // (is divisibleby 3, is in [1], is sameas x)
                 $e = ['test', $name, $e, $args, $neg];
+                if ($this->peek() === ['name', 'is']) throw new TemplateSyntaxError('You cannot chain multiple tests with is');
                 continue;
             }
             return $e;
@@ -234,11 +255,23 @@ final class Expr
     {
         $this->need('op', '(');
         $args = $kw = [];
+        $dynArgs = $dynKw = false;
         while (!$this->accept('op', ')')) {
-            if ($this->peek()[0] === 'name' && ($this->peek(1) ?? null) === ['op', '=']) {
+            $bad = fn() => throw new TemplateSyntaxError('invalid syntax for function call expression');
+            if ($this->accept('op', '*')) {
+                if ($dynArgs || $dynKw) $bad();
+                $dynArgs = true;
+                $args[] = ['splat', $this->expr()];
+            } elseif ($this->accept('op', '**')) {
+                if ($dynKw) $bad();
+                $dynKw = true;
+                $kw['**' . count($kw)] = $this->expr();
+            } elseif ($this->peek()[0] === 'name' && ($this->peek(1) ?? null) === ['op', '=']) {
+                if ($dynArgs || $dynKw) $bad();
                 $k = $this->need('name')[1]; $this->i++;
                 $kw[$k] = $this->expr();
             } else {
+                if ($dynArgs || $dynKw || $kw) $bad();
                 $args[] = $this->expr();
             }
             if (!$this->accept('op', ',')) { $this->need('op', ')'); break; }

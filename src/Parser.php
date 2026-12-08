@@ -19,10 +19,11 @@ final class Parser
         $q = fn(string $d) => preg_quote($d, '~');
         $starts = [['v', $env->variableStart], ['b', $env->blockStart], ['c', $env->commentStart]];
         usort($starts, fn($x, $y) => strlen($y[1]) <=> strlen($x[1]));
+        if ($env->lineStatementPrefix !== null) $starts[] = ['ls', $env->lineStatementPrefix];
+        if ($env->lineCommentPrefix !== null) $starts[] = ['lc', $env->lineCommentPrefix];
+        usort($starts, fn($x, $y) => strlen($y[1]) <=> strlen($x[1]));   // (the longest first: ## is a comment where # starts a statement)
         $alt = [];
-        if ($env->lineStatementPrefix !== null) $alt[] = '(?<ls>^[ \t]*' . $q($env->lineStatementPrefix) . ')';
-        if ($env->lineCommentPrefix !== null) $alt[] = '(?<lc>(?:^|(?<=\S))[ \t]*' . $q($env->lineCommentPrefix) . ')';
-        foreach ($starts as [$k, $d]) $alt[] = "(?<$k>" . $q($d) . ')';
+        foreach ($starts as [$k, $d]) $alt[] = $k === 'ls' ? '(?<ls>^[ \t]*' . $q($d) . ')' : ($k === 'lc' ? '(?<lc>(?:^|(?<=\S))[ \t]*' . $q($d) . ')' : "(?<$k>" . $q($d) . ')');
         $this->re = '~' . implode('|', $alt) . '~m';
     }
 
@@ -60,7 +61,11 @@ final class Parser
             if ($kind === 'ls' || $kind === 'lc') {
                 $e = strpos($s, "\n", $k);
                 if ($e === false) $e = $n;
-                if ($kind === 'ls') { $raw[] = ['stmt', preg_replace('/\s*:$/', '', trim(substr($s, $k, $e - $k))), '', 'N', $j]; $i = min($n, $e + 1); }
+                if ($kind === 'ls') {   // (a line statement takes the whitespace after it up to the last newline, or to the end)
+                    $raw[] = ['stmt', preg_replace('/\s*:$/', '', trim(substr($s, $k, $e - $k))), '', '', $j];
+                    preg_match('/\s*(?:\n|\z)/A', $s, $mm, 0, $e);
+                    $i = $e + strlen($mm[0]);
+                }
                 else { $i = $e; }
                 continue;
             }
@@ -89,7 +94,7 @@ final class Parser
             }
             if ($e >= $n) throw new TemplateSyntaxError($kind === 'v' ? 'Missing end of variable tag' : 'Missing end of block tag');
             $right = '';
-            if ($s[$e] === '-' || $s[$e] === '+') { $right = $s[$e]; $inner = substr($s, $k, $e - $k); $e++; }
+            if (substr_compare($s, $close, $e, $cl) !== 0) { $right = $s[$e]; $inner = substr($s, $k, $e - $k); $e++; }   // (a - or + before the closing delimiter)
             else $inner = substr($s, $k, $e - $k);
             $inner = trim($inner);
             $i = $e + $cl;
@@ -199,7 +204,7 @@ final class Parser
                     $e = new Expr($rest);
                     $target = $e->targets();
                     $e->need('name', 'in');
-                    $iter = $e->expr(false);
+                    $iter = $e->tuple(false);
                     $cond = $e->accept('name', 'if') ? $e->expr() : null;
                     $recursive = (bool)$e->accept('name', 'recursive');
                     $e->end();
@@ -216,11 +221,11 @@ final class Parser
                     if ($e->accept('op', '=')) {
                         $out[] = ['set', $target, $e->whole()];
                     } else {   // a block set, with optional filters: {% set x | trim %}...{% endset %}
-                        if ($target[0] !== 'name') throw new TemplateSyntaxError("Bad {% set $rest %}");
+                        if ($target[0] === 'tuple') throw new TemplateSyntaxError("Bad {% set $rest %}");
                         $chain = $e->atEnd() ? null : (new Expr('__filtered__ ' . trim(substr($rest, strpos($rest, '|') ?: strlen($rest)))))->whole();
                         $body = $this->block(['endset']);
                         $this->at++;
-                        $out[] = ['setblock', $target[1], $chain, $body];
+                        $out[] = ['setblock', $target, $chain, $body];
                     }
                     break;
                 case 'with':
@@ -263,6 +268,8 @@ final class Parser
                     $scoped = ($m[2] ?? '') !== '';
                     $required = ($m[3] ?? '') !== '';
                     $body = $this->block(['endblock']);
+                    $endName = trim(substr($this->toks[$this->at][1], strlen('endblock')));
+                    if ($endName !== '' && $endName !== $m[1]) throw new TemplateSyntaxError("expected token 'end of statement block', got '$endName'");
                     $this->at++;
                     if ($required) foreach ($body as $b) if (!($b[0] === 'text' && trim($b[1]) === '')) throw new TemplateSyntaxError('Required blocks can only contain comments or whitespace');
                     $out[] = ['block', $m[1], $body, $scoped, $required];

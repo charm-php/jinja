@@ -2185,7 +2185,9 @@ null,
 ]
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"Python extension test_ext.ExampleExtension"
+],
 "source": "{% test %}",
 "name": null,
 "phase": "render",
@@ -2201,7 +2203,9 @@ null,
 ]
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"Python extension test_ext.ExampleExtension"
+],
 "source": "{% set test_var=\"test_content\" %}{% test %}",
 "name": null,
 "phase": "render",
@@ -2217,7 +2221,9 @@ null,
 ]
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"Python extension test_ext.DerivedExampleExtension"
+],
 "source": "{% for test_var in [\"test_content\"] %}{% test %}{% endfor %}",
 "name": null,
 "phase": "render",
@@ -2233,7 +2239,9 @@ null,
 ]
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"Python extension test_ext.PreprocessorExtension"
+],
 "source": "{[[TEST]]}",
 "name": null,
 "phase": "render",
@@ -2252,6 +2260,7 @@ null,
 },
 "templates": {},
 "unportable": [
+"Python extension test_ext.StreamFilterExtension",
 "custom global gettext: callable in context: function"
 ],
 "source": "Foo _(bar) Baz",
@@ -2269,12 +2278,14 @@ null,
 ]
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"Python extension jinja2.ext.DebugExtension"
+],
 "source": "Hello\n{% debug %}\nGoodbye",
 "name": null,
 "phase": "render",
 "context": {},
-"output": "Hello\n{'context': {'cycler': <class 'jinja2.utils.Cycler'>,\n             'dict': <class 'dict'>,\n             'joiner': <class 'jinja2.utils.Joiner'>,\n             'lipsum': <function generate_lorem_ipsum at 0x70910c863060>,\n             'namespace': <class 'jinja2.utils.Namespace'>,\n             'range': <class 'range'>},\n 'filters': ['abs', 'attr', 'batch', 'capitalize', 'center', 'count', 'd',\n             'default', 'dictsort', 'e', 'escape', 'filesizeformat', 'first',\n             'float', 'forceescape', 'format', 'groupby', 'indent', 'int',\n             'items', 'join', 'last', 'length', 'list', 'lower', 'map', 'max',\n             'min', 'pprint', 'random', 'reject', 'rejectattr', 'replace',\n             'reverse', 'round', 'safe', 'select', 'selectattr', 'slice',\n             'sort', 'string', 'striptags', 'sum', 'title', 'tojson', 'trim',\n             'truncate', 'unique', 'upper', 'urlencode', 'urlize', 'wordcount',\n             'wordwrap', 'xmlattr'],\n 'tests': ['!=', '<', '<=', '==', '>', '>=', 'boolean', 'callable', 'defined',\n           'divisibleby', 'eq', 'equalto', 'escaped', 'even', 'false', 'filter',\n           'float', 'ge', 'greaterthan', 'gt', 'in', 'integer', 'iterable',\n           'le', 'lessthan', 'lower', 'lt', 'mapping', 'ne', 'none', 'number',\n           'odd', 'sameas', 'sequence', 'string', 'test', 'true', 'undefined',\n           'upper']}\nGoodbye"
+"output": "Hello\n{'context': {'cycler': <class 'jinja2.utils.Cycler'>,\n             'dict': <class 'dict'>,\n             'joiner': <class 'jinja2.utils.Joiner'>,\n             'lipsum': <function generate_lorem_ipsum at 0x7564d9f63060>,\n             'namespace': <class 'jinja2.utils.Namespace'>,\n             'range': <class 'range'>},\n 'filters': ['abs', 'attr', 'batch', 'capitalize', 'center', 'count', 'd',\n             'default', 'dictsort', 'e', 'escape', 'filesizeformat', 'first',\n             'float', 'forceescape', 'format', 'groupby', 'indent', 'int',\n             'items', 'join', 'last', 'length', 'list', 'lower', 'map', 'max',\n             'min', 'pprint', 'random', 'reject', 'rejectattr', 'replace',\n             'reverse', 'round', 'safe', 'select', 'selectattr', 'slice',\n             'sort', 'string', 'striptags', 'sum', 'title', 'tojson', 'trim',\n             'truncate', 'unique', 'upper', 'urlencode', 'urlize', 'wordcount',\n             'wordwrap', 'xmlattr'],\n 'tests': ['!=', '<', '<=', '==', '>', '>=', 'boolean', 'callable', 'defined',\n           'divisibleby', 'eq', 'equalto', 'escaped', 'even', 'false', 'filter',\n           'float', 'ge', 'greaterthan', 'gt', 'in', 'integer', 'iterable',\n           'le', 'lessthan', 'lower', 'lt', 'mapping', 'ne', 'none', 'number',\n           'odd', 'sameas', 'sequence', 'string', 'test', 'true', 'undefined',\n           'upper']}\nGoodbye"
 }
 ],
 "TestInternationalization::test_trans": [
@@ -2483,7 +2494,9 @@ null,
 ]
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"changed policies (Python configuration)"
+],
 "source": "{%- trans %}  hello\n  world  {% endtrans -%}",
 "name": null,
 "phase": "render",
@@ -2499,7 +2512,9 @@ null,
 ]
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"changed policies (Python configuration)"
+],
 "source": "{%- trans notrimmed %}  hello\n  world  {% endtrans -%}",
 "name": null,
 "phase": "render",
@@ -2609,7 +2624,9 @@ null,
 ]
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"Python extension test_ext.ScopeExt"
+],
 "source": "        {%- scope a=1, b=2, c=b, d=e, e=5 -%}\n            {{ a }}|{{ b }}|{{ c }}|{{ d }}|{{ e }}\n        {%- endscope -%}\n        ",
 "name": null,
 "phase": "render",
@@ -3367,7 +3384,9 @@ null,
 ]
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"Python extension test_ext.MagicScopeExtension"
+],
 "source": "\n            {{- x }}|{% set z = 99 %}\n            {%- overlay %}\n                {{- y }}|{{ z }}|{% for item in x %}[{{ item }}]{% endfor %}\n            {%- endoverlay %}|\n            {{- x -}}\n        ",
 "name": null,
 "phase": "render",
@@ -5493,7 +5512,9 @@ null,
 {
 "env": {},
 "templates": {},
-"unportable": [],
+"unportable": [
+"changed policies (Python configuration)"
+],
 "source": "{{ \"foo http://www.example.com/ bar\"|urlize }}",
 "name": null,
 "phase": "render",
@@ -6704,7 +6725,9 @@ null,
 "autoescape": true
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"changed policies (Python configuration)"
+],
 "source": "{{ x|tojson }}",
 "name": null,
 "phase": "render",
@@ -11674,6 +11697,9 @@ null,
 "name": "main",
 "phase": "render",
 "context": {},
+"template_globals": {
+"x": "bar"
+},
 "output": "bar y"
 },
 {
@@ -11710,6 +11736,9 @@ null,
 "name": "base",
 "phase": "render",
 "context": {},
+"template_globals": {
+"x": 42
+},
 "output": "42 y"
 }
 ],
@@ -11730,6 +11759,9 @@ null,
 "name": "main",
 "phase": "render",
 "context": {},
+"template_globals": {
+"x": "bar"
+},
 "output": "bar y"
 },
 {
@@ -11766,6 +11798,9 @@ null,
 "name": "base",
 "phase": "render",
 "context": {},
+"template_globals": {
+"x": 42
+},
 "output": "42 y"
 }
 ],

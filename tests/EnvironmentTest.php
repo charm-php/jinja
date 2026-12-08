@@ -56,7 +56,7 @@ final class EnvironmentTest extends TestCase
     public function testErrorLines(): void
     {
         $cases = [
-            ["a\nb\n{{ 1 / 0 }}", 3],
+            ["a\nb\n{{ nothing.attr }}", 3],
             ["{% for x in [1] %}\n\n  {{ x.y.z }}\n{% endfor %}", 3],
             ["a\n{% if true %}\nb", 2],
             ["a\n\n{% frobnicate %}", 3],

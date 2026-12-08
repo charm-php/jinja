@@ -86,8 +86,13 @@ def env_info(env, reasons):
     if env.is_async:
         reasons.append("async")
     exts = [e for e in env.extensions]
+    for e in exts:
+        if not e.startswith("jinja2.ext.") or e.endswith("DebugExtension"):
+            reasons.append("Python extension " + e)
     if exts:
         o["extensions"] = exts
+    if env.policies != _DEFAULT.policies:
+        reasons.append("changed policies (Python configuration)")
     if isinstance(env, SandboxedEnvironment):
         o["sandbox"] = type(env).__name__
     cls = type(env)
@@ -186,7 +191,7 @@ def render(self, *args, **kwargs):
         rec["context"] = {}
         rec["unportable"].append("context: " + str(e))
     # template globals
-    gl = {n: v for n, v in self.globals.items() if n not in _DEFAULT.globals and n not in env.globals}
+    gl = {n: v for n, v in self.globals.items() if n not in _DEFAULT.globals and (n not in env.globals or env.globals[n] is not v)}
     if gl:
         try:
             rec["template_globals"] = {k: ser(v) for k, v in gl.items()}

@@ -12,14 +12,19 @@ final class Compiler
     /** @var list<array{vars: array<string, array{0: string, 1: bool}>, top: bool, inits: list<string>}> compile-time scopes: name => [php local, may be unassigned] */
     private array $scopes = [];
     private int $n = 0;
+    private array $filters = [];
+    private array $tests = [];
+    private int $soft = 0;   // inside the branches of an if or an inline if: an unknown filter or test is an error only when it runs
     private bool $dyn = false;   // autoescape may be on at runtime (the environment's option, or an {% autoescape %} block): prints go through $r->out()
     private int $loops = 0;   // loops open in the PHP function being generated
     /** @var array<string, string> */
     private array $blocks = [];
 
     /** @return string PHP source of the compiled template */
-    public function generate(array $nodes, bool $autoescape = false): string
+    public function generate(array $nodes, bool $autoescape = false, array $filters = [], array $tests = []): string
     {
+        $this->filters = array_flip([...Runtime::FILTERS, ...$filters]);
+        $this->tests = array_flip([...Runtime::TESTS, ...$tests]);
         $this->dyn = $autoescape || str_contains(var_export($nodes, true), "'autoescape'");
         $this->scopes = [['vars' => [], 'top' => true, 'inits' => []]];
         $body = $this->function($nodes);
@@ -151,6 +156,15 @@ final class Compiler
         return $t[0] === 'name' ? [$t[1]] : ($t[0] === 'attr' ? [] : array_merge(...array_map([self::class, 'names'], $t[1])));
     }
 
+    /** @return list<string> the PHP array items of a call's arguments: a, ...splat, 'name' => b, ...kwsplat */
+    private function callArgs(array $pos, array $kw): array
+    {
+        $args = [];
+        foreach ($pos as $a) $args[] = $a[0] === 'splat' ? '...\\Charm\\Jinja\\Runtime::iterable(' . $this->expr($a[1])[0] . ')' : $this->expr($a)[0];
+        foreach ($kw as $k => $a) $args[] = str_starts_with((string)$k, '**') ? '...\\Charm\\Jinja\\Runtime::dictItems(' . $this->expr($a)[0] . ')' : self::s($k) . ' => ' . $this->expr($a)[0];
+        return $args;
+    }
+
     /** under autoescape, captured output is Markup (so printing it does not escape it again) */
     private function wrap(string $var): string
     {
@@ -165,16 +179,24 @@ final class Compiler
                 return '$o .= ' . ($this->dyn ? "\$r->out($e)" : ($t === 's' ? $e : "\\Charm\\Jinja\\Runtime::str($e)")) . ";\n";
             case 'autoescape':
                 $sv = $this->tmp();
-                return "$sv = \$r->esc; \$r->esc = \\Charm\\Jinja\\Runtime::truthy(" . $this->expr($n[1])[0] . ");\ntry {\n" . $this->body($n[2]) . "} finally { \$r->esc = $sv; }\n";
+                $flag = $this->expr($n[1])[0];
+                $this->push();   // (what the block sets is not seen outside it)
+                $body = $this->body($n[2]);
+                $inits = $this->pop();
+                return "$sv = \$r->esc; \$r->esc = \\Charm\\Jinja\\Runtime::truthy($flag);\ntry {\n$inits$body} finally { \$r->esc = $sv; }\n";
             case 'group':
                 return $this->body($n[1]);
             case 'if':
                 $out = '';
                 foreach ($n[1] as $i => [$cond, $nodes]) {
                     [$c, $t] = $this->expr($cond);
+                    $this->soft++;
                     $out .= ($i ? ' elseif (' : 'if (') . ($t === 'b' ? $c : "\\Charm\\Jinja\\Runtime::truthy($c)") . ") {\n" . $this->body($nodes) . '}';
+                    $this->soft--;
                 }
+                $this->soft++;
                 if ($n[2]) $out .= " else {\n" . $this->body($n[2]) . '}';
+                $this->soft--;
                 return $out . "\n";
             case 'for': return $this->loop($n);
             case 'set':
@@ -199,9 +221,11 @@ final class Compiler
                     $this->pop();
                     $out .= "$t = $e;\n";
                 }
-                return $out . $this->store($n[1], $t);
+                return $out . $this->assign($n[1], $t);
             case 'macro':
-                return $this->store($n[1], $this->macro($n[2], $n[3]));
+                if ($this->scopes[count($this->scopes) - 1]['top']) return $this->store($n[1], $this->macro($n[2], $n[3], null, $n[1]));
+                $v = $this->declare($n[1], true);
+                return "$v = " . $this->macro($n[2], $n[3], $v, $n[1]) . ";\n";
             case 'break': case 'continue':
                 return $this->loops > 0 ? "$n[0];\n" : "throw new \\Charm\\Jinja\\TemplateError('{% $n[0] %} outside of a loop');\n";
             case 'do':
@@ -210,9 +234,7 @@ final class Compiler
                 [, $params, $call, $nodes] = $n;
                 [$f] = $this->expr($call[1]);
                 $what = $call[1][0] === 'var' ? "'{$call[1][1]}'" : 'the value';
-                $args = [];
-                foreach ($call[2] as $a) $args[] = $this->expr($a)[0];
-                foreach ($call[3] as $k => $a) $args[] = self::s($k) . ' => ' . $this->expr($a)[0];
+                $args = $this->callArgs($call[2], $call[3]);
                 $args[] = "'caller' => " . $this->macro($params, $nodes);
                 return '$o .= ' . ($this->dyn ? '$r->out(' : '\\Charm\\Jinja\\Runtime::str(') . '$r->call(' . $f . ', [' . implode(', ', $args) . "], " . self::s($what) . "));\n";
             case 'filterblock':   // {% filter name %}body{% endfilter %}
@@ -229,7 +251,7 @@ final class Compiler
                 $this->blocks[$name] = $required ? self::H . "\nthrow new \\Charm\\Jinja\\TemplateRuntimeError(" . self::s("Required block '$name' not found") . ");\n}" : $this->function($nodes);
                 return '$o .= $r->renderBlock(' . self::s($name) . ($scoped ? ', ' . $this->visibleLocals() : '') . ");\n";
             case 'extends':
-                return '$r->extend($r->env->load(\\Charm\\Jinja\\Runtime::str(' . $this->expr($n[1])[0] . ")));\n";
+                return '$r->head = $o; $r->extend($r->env->load(\\Charm\\Jinja\\Runtime::str(' . $this->expr($n[1])[0] . ")));\n";
             case 'include':
                 [, $nameNode, $ignore, $ctx] = $n;
                 return '$o .= $r->include(' . $this->expr($nameNode)[0] . ', ' . ($ignore ? 'true' : 'false') . ', ' . ($ctx ? '$r->ctx(' . $this->visibleLocals() . ', $U)' : '[]') . ");\n";
@@ -244,27 +266,36 @@ final class Compiler
         throw new TemplateError('Unknown node ' . $n[0]);
     }
 
-    /** the PHP expression of a JCallable macro bound to the variables visible now */
-    private function macro(array $params, array $nodes): string
+    /** the PHP expression of a JCallable macro bound to the variables visible now ($selfVar: the local the macro is stored in, which it sees by reference: it can call itself) */
+    private function macro(array $params, array $nodes, ?string $selfVar = null, string $name = 'macro'): string
     {
         $use = ['$r'];
-        foreach ($this->scopes as $s) foreach ($s['vars'] as [$v]) $use[] = $v;
+        foreach ($this->scopes as $s) foreach ($s['vars'] as [$v]) $use[] = $v === $selfVar ? "&$v" : $v;
         $savedLoops = $this->loops;
         $this->loops = 0;
         $this->push();
-        $pre = $params ? "\$pos = array_values(array_filter(\$args, 'is_int', ARRAY_FILTER_USE_KEY));\n" : '';
-        foreach ($params as $k => [$name, $default]) {   // (a default may use the parameters before it)
-            $d = $default === null ? 'new ($r->env->undefined)(' . self::s($name) . ')' : $this->expr($default)[0];
-            $v = $this->declare($name, false);
-            $pre .= "$v = array_key_exists($k, \$pos) ? \$pos[$k] : (array_key_exists(" . self::s($name) . ", \$args) ? \$args[" . self::s($name) . "] : $d);\n";
+        $tree = var_export($nodes, true);
+        $pre = "\$pos = array_values(array_filter(\$args, 'is_int', ARRAY_FILTER_USE_KEY));\n";
+        $hasCaller = false;
+        foreach ($params as $k => [$pname, $default]) {   // (a default may use the parameters before it)
+            $d = $default === null ? 'new ($r->env->undefined)(' . self::s($pname) . ')' : $this->expr($default)[0];
+            $v = $this->declare($pname, false);
+            $hasCaller = $hasCaller || $pname === 'caller';
+            $pre .= "$v = array_key_exists($k, \$pos) ? \$pos[$k] : (array_key_exists(" . self::s($pname) . ", \$args) ? \$args[" . self::s($pname) . "] : $d);\n";
         }
-        $caller = $this->declare('caller', true);
-        $pre .= "$caller = \$args['caller'] ?? \$U;\n";
+        if (!$hasCaller) $pre .= $this->declare('caller', false) . " = \$args['caller'] ?? new (\$r->env->undefined)('caller');\n";
+        $names = array_map(fn($p) => self::s($p[0]), $params);
+        $extra = '';
+        if (str_contains($tree, "'varargs'")) $extra .= $this->declare('varargs', false) . ' = array_slice($pos, ' . count($params) . ");\n";
+        else $pre .= 'if (count($pos) > ' . count($params) . ') throw new \\Charm\\Jinja\\TemplateError(' . self::s("macro '$name' takes no more than " . count($params) . ' argument(s)') . ");\n";
+        $known = '[' . implode(', ', [...$names, "'caller'"]) . ']';
+        if (str_contains($tree, "'kwargs'")) $extra .= $this->declare('kwargs', false) . " = new \\Charm\\Jinja\\JDict(array_diff_key(array_filter(\$args, 'is_string', ARRAY_FILTER_USE_KEY), array_flip($known)));\n";
+        else $pre .= "if (array_diff_key(array_filter(\$args, 'is_string', ARRAY_FILTER_USE_KEY), array_flip($known))) throw new \\Charm\\Jinja\\TemplateError(" . self::s("macro '$name' was called with an unexpected keyword argument") . ");\n";
         $code = $this->body($nodes);
         $inits = $this->pop();
         $this->loops = $savedLoops;
         return 'new \\Charm\\Jinja\\JCallable(function (...$args) use (' . implode(', ', $use) . ')' . ($this->dyn ? '' : ': string') . " {\n" . self::prologue() . $inits
-            . "try {\n$pre$code} catch (\\Charm\\Jinja\\TemplateError \$e) { \$e->templateLine ??= \$ln; throw \$e; }\nreturn " . ($this->dyn ? '$r->esc ? new \\Charm\\Jinja\\Markup($o) : $o' : '$o') . ";\n})";
+            . "try {\n$pre$extra$code} catch (\\Charm\\Jinja\\TemplateError \$e) { \$e->templateLine ??= \$ln; throw \$e; }\nreturn " . ($this->dyn ? '$r->esc ? new \\Charm\\Jinja\\Markup($o) : $o' : '$o') . ";\n})";
     }
 
     private function loop(array $n): string
@@ -344,7 +375,10 @@ final class Compiler
                 return ['new \\Charm\\Jinja\\JDict([' . implode(', ', $p) . '])', '?'];
             case 'cond':
                 [$c, $ct] = $this->expr($e[1]);
-                return ['(' . ($ct === 'b' ? $c : $R . "truthy($c)") . ' ? ' . $this->expr($e[2])[0] . ' : ' . $this->expr($e[3])[0] . ')', '?'];
+                $this->soft++;
+                $r = ['(' . ($ct === 'b' ? $c : $R . "truthy($c)") . ' ? ' . $this->expr($e[2])[0] . ' : ' . $this->expr($e[3])[0] . ')', '?'];
+                $this->soft--;
+                return $r;
             case 'or': case 'and':
                 $t = $this->tmp();
                 [$a, $at] = $this->expr($e[1]);
@@ -375,16 +409,16 @@ final class Compiler
                 return [$R . 'slice(' . $this->expr($e[1])[0] . ', ' . $part($e[2]) . ', ' . $part($e[3]) . ', ' . $part($e[4]) . ')', '?'];
             case 'call':
                 $what = $e[1][0] === 'var' ? "'{$e[1][1]}'" : 'the value';
-                $args = [];
-                foreach ($e[2] as $a) $args[] = $this->expr($a)[0];
-                foreach ($e[3] as $k => $a) $args[] = self::s($k) . ' => ' . $this->expr($a)[0];
+                $args = $this->callArgs($e[2], $e[3]);
                 return ['$r->call(' . $this->expr($e[1])[0] . ', [' . implode(', ', $args) . '], ' . self::s($what) . ')', '?'];
             case 'filter':
+                if (!isset($this->filters[$e[1]])) { if (!$this->soft) throw new TemplateSyntaxError("No filter named '{$e[1]}'."); }
                 $args = implode(', ', array_map(fn($x) => $this->expr($x)[0], $e[3]));
                 $kw = [];
                 foreach ($e[4] as $k => $a) $kw[] = self::s($k) . ' => ' . $this->expr($a)[0];
                 return ['$r->filter(' . self::s($e[1]) . ', ' . $this->expr($e[2])[0] . ", [$args], [" . implode(', ', $kw) . '])', '?'];
             case 'test':
+                if (!isset($this->tests[$e[1]])) { if (!$this->soft) throw new TemplateSyntaxError("No test named '{$e[1]}'."); }
                 $args = implode(', ', array_map(fn($x) => $this->expr($x)[0], $e[3]));
                 return [($e[4] ? '!' : '') . '$r->test(' . self::s($e[1]) . ', ' . $this->expr($e[2])[0] . ", [$args])", 'b'];
         }

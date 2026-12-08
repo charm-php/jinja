@@ -130,7 +130,8 @@
      }
     ]
    },
-   "output": "None True 1.0 0.30000000000000004 [1, 'a', None, True, 2.5] {'k': 'v', 'n': [1]} it's [\"it's\"] 1e-05 2.5 3 -4 1 1024"
+   "output": "None True 1.0 0.30000000000000004 [1, 'a', None, True, 2.5] {'k': 'v', 'n': [1]} it's [\"it's\"] 1e-05 2.5 3 -4 1 1024",
+   "pysem": "float repr, 1 / 3 style division"
   },
   {
    "name": "tojson",
@@ -155,7 +156,8 @@
      }
     ]
    },
-   "output": "{\"a\": [1, 2.0, {\"b\": null}], \"c\": \"ü\", \"d\": true}|{\n  \"a\": [\n    1,\n    2.0,\n    {\n      \"b\": null\n    }\n  ],\n  \"c\": \"ü\",\n  \"d\": true\n}|\"é\\\"\\\\\\n<b>&\"|[]{}|1.53null"
+   "output": "{\"a\": [1, 2.0, {\"b\": null}], \"c\": \"ü\", \"d\": true}|{\n  \"a\": [\n    1,\n    2.0,\n    {\n      \"b\": null\n    }\n  ],\n  \"c\": \"ü\",\n  \"d\": true\n}|\"é\\\"\\\\\\n<b>&\"|[]{}|1.53null",
+   "pysem": "float repr"
   },
   {
    "name": "filters",
@@ -329,6 +331,53 @@
    "output": "TrueFalseTrue"
   },
   {
+   "name": "groupby",
+   "env": "plain",
+   "template": "{% for g in xs | groupby('k') %}{{ g.grouper }}:{{ g.list | length }};{% endfor %}",
+   "vars": {
+    "xs": [
+     {
+      "k": "a"
+     },
+     {
+      "k": "b"
+     },
+     {
+      "k": "a"
+     }
+    ]
+   },
+   "output": "a:2;b:1;"
+  },
+  {
+   "name": "cycler",
+   "env": "plain",
+   "template": "{% set c = cycler('a', 'b') %}{{ c.next() }}{{ c.next() }}{{ c.next() }}",
+   "vars": {},
+   "output": "aba"
+  },
+  {
+   "name": "joiner",
+   "env": "plain",
+   "template": "{% set j = joiner(',') %}{{ j() }}a{{ j() }}b",
+   "vars": {},
+   "output": "a,b"
+  },
+  {
+   "name": "lipsum",
+   "env": "plain",
+   "template": "{{ lipsum(1) | length > 5 }}",
+   "vars": {},
+   "output": "True"
+  },
+  {
+   "name": "line-statements-comment-prefix-n/a",
+   "env": "plain",
+   "template": "{{ 'x' is sameas 'x' }}{{ 'a' ~ 'b' if true }}{{ [1, 2] | pprint | length > 0 }}",
+   "vars": {},
+   "output": "TrueabTrue"
+  },
+  {
    "name": "trim-lstrip-basic",
    "env": "hf",
    "template": "  {% set a = 1 %}\n  {{ a }}\n\t{# note #}\nx\n  {%- if a %}\ny\n  {%+ endif %}\nz",
@@ -450,7 +499,8 @@
    "env": "hf",
    "template": "{{ [1.5, 2.0, 1e20, 1e16, 123456789.123, 0.0001, 1e-5, -0.0] }}{{ 1 / 3 }}{{ 2 / 2 }}{{ 2 ** -1 }}{{ 1.5e300 * 1e10 }}",
    "vars": {},
-   "output": "[1.5, 2.0, 1e+20, 1e+16, 123456789.123, 0.0001, 1e-05, -0.0]0.33333333333333331.00.5inf"
+   "output": "[1.5, 2.0, 1e+20, 1e+16, 123456789.123, 0.0001, 1e-05, -0.0]0.33333333333333331.00.5inf",
+   "pysem": "float repr"
   },
   {
    "name": "str-quotes",
@@ -471,14 +521,16 @@
    "env": "hf",
    "template": "{{ 7 // 2 }}{{ -7 // 2 }}{{ 7 // -2 }}{{ 7.5 // 2 }}{{ -7 % 3 }}{{ 7 % -3 }}{{ 7.5 % 2 }}{{ -7.5 % 2 }}{{ 6 / 3 }}{{ 7 / 2 }}",
    "vars": {},
-   "output": "3-4-43.02-21.50.52.03.5"
+   "output": "3-4-43.02-21.50.52.03.5",
+   "pysem": "Python floor division and modulo signs"
   },
   {
    "name": "bool-arith",
    "env": "hf",
    "template": "{{ true + true }}{{ true * 3 }}{{ 1 == true }}{{ [true, 1] | unique | list }}",
    "vars": {},
-   "output": "23True[True]"
+   "output": "23True[True]",
+   "pysem": "True is 1: unique() keeps both"
   },
   {
    "name": "comparison-chain",
@@ -666,7 +718,8 @@
    "env": "hf",
    "template": "{{ -3 | abs }}{{ 3.7 | round }}{{ 3.2 | round(method='ceil') }}{{ 3.7 | round(method='floor') }}{{ 2.5 | round }}{{ 3.5 | round }}{{ 'x' | int }}{{ 'x' | int(7) }}{{ '12abc' | int }}{{ '1.5' | float }}{{ 7 | float }}{{ 3.9 | int }}{{ 5 | string }}",
    "vars": {},
-   "output": "34.04.03.02.04.00701.57.035"
+   "output": "34.04.03.02.04.00701.57.035",
+   "pysem": "round() half-even, float repr"
   },
   {
    "name": "list-filters",
@@ -1700,53 +1753,5 @@
    }
   }
  },
- "unsupported": [
-  {
-   "name": "groupby",
-   "env": "plain",
-   "template": "{% for g in xs | groupby('k') %}{{ g.grouper }}:{{ g.list | length }};{% endfor %}",
-   "vars": {
-    "xs": [
-     {
-      "k": "a"
-     },
-     {
-      "k": "b"
-     },
-     {
-      "k": "a"
-     }
-    ]
-   },
-   "output": "a:2;b:1;"
-  },
-  {
-   "name": "cycler",
-   "env": "plain",
-   "template": "{% set c = cycler('a', 'b') %}{{ c.next() }}{{ c.next() }}{{ c.next() }}",
-   "vars": {},
-   "output": "aba"
-  },
-  {
-   "name": "joiner",
-   "env": "plain",
-   "template": "{% set j = joiner(',') %}{{ j() }}a{{ j() }}b",
-   "vars": {},
-   "output": "a,b"
-  },
-  {
-   "name": "lipsum",
-   "env": "plain",
-   "template": "{{ lipsum(1) | length > 5 }}",
-   "vars": {},
-   "output": "True"
-  },
-  {
-   "name": "line-statements-comment-prefix-n/a",
-   "env": "plain",
-   "template": "{{ 'x' is sameas 'x' }}{{ 'a' ~ 'b' if true }}{{ [1, 2] | pprint | length > 0 }}",
-   "vars": {},
-   "output": "TrueabTrue"
-  }
- ]
+ "unsupported": []
 }

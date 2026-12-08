@@ -38,7 +38,9 @@ final class Template
         if ($r->parent === null) return $out;
         $parent = $r->parent;
         $r->parent = null;
-        return $parent->run($r);
+        $head = $r->head;
+        $r->head = '';
+        return $head . $parent->run($r);
     }
 
     /** @internal what {% import %} gives: the macros and variables the template sets at its top level; $context: those it sees (import ... with context) */

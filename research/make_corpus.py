@@ -52,7 +52,7 @@ exec(open(os.path.join(here, 'cases.py')).read())
 
 out = {'cases': [], 'templates': {}, 'unsupported': []}
 for name, env, src, vars in C:
-    out['cases'].append({'name': name, 'env': env, 'template': src, 'vars': vars, **run(env, src, vars)})
+    out['cases'].append({'name': name, 'env': env, 'template': src, 'vars': vars, **run(env, src, vars), **({'pysem': PYSEM[name]} if name in PYSEM else {})})
 for name, env, src, vars in U:
     r = run(env, src, vars)
     assert 'output' in r, (name, r)
