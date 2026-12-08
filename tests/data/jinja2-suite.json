@@ -2274,7 +2274,7 @@ null,
 "name": null,
 "phase": "render",
 "context": {},
-"output": "Hello\n{'context': {'cycler': <class 'jinja2.utils.Cycler'>,\n             'dict': <class 'dict'>,\n             'joiner': <class 'jinja2.utils.Joiner'>,\n             'lipsum': <function generate_lorem_ipsum at 0x749784367060>,\n             'namespace': <class 'jinja2.utils.Namespace'>,\n             'range': <class 'range'>},\n 'filters': ['abs', 'attr', 'batch', 'capitalize', 'center', 'count', 'd',\n             'default', 'dictsort', 'e', 'escape', 'filesizeformat', 'first',\n             'float', 'forceescape', 'format', 'groupby', 'indent', 'int',\n             'items', 'join', 'last', 'length', 'list', 'lower', 'map', 'max',\n             'min', 'pprint', 'random', 'reject', 'rejectattr', 'replace',\n             'reverse', 'round', 'safe', 'select', 'selectattr', 'slice',\n             'sort', 'string', 'striptags', 'sum', 'title', 'tojson', 'trim',\n             'truncate', 'unique', 'upper', 'urlencode', 'urlize', 'wordcount',\n             'wordwrap', 'xmlattr'],\n 'tests': ['!=', '<', '<=', '==', '>', '>=', 'boolean', 'callable', 'defined',\n           'divisibleby', 'eq', 'equalto', 'escaped', 'even', 'false', 'filter',\n           'float', 'ge', 'greaterthan', 'gt', 'in', 'integer', 'iterable',\n           'le', 'lessthan', 'lower', 'lt', 'mapping', 'ne', 'none', 'number',\n           'odd', 'sameas', 'sequence', 'string', 'test', 'true', 'undefined',\n           'upper']}\nGoodbye"
+"output": "Hello\n{'context': {'cycler': <class 'jinja2.utils.Cycler'>,\n             'dict': <class 'dict'>,\n             'joiner': <class 'jinja2.utils.Joiner'>,\n             'lipsum': <function generate_lorem_ipsum at 0x70910c863060>,\n             'namespace': <class 'jinja2.utils.Namespace'>,\n             'range': <class 'range'>},\n 'filters': ['abs', 'attr', 'batch', 'capitalize', 'center', 'count', 'd',\n             'default', 'dictsort', 'e', 'escape', 'filesizeformat', 'first',\n             'float', 'forceescape', 'format', 'groupby', 'indent', 'int',\n             'items', 'join', 'last', 'length', 'list', 'lower', 'map', 'max',\n             'min', 'pprint', 'random', 'reject', 'rejectattr', 'replace',\n             'reverse', 'round', 'safe', 'select', 'selectattr', 'slice',\n             'sort', 'string', 'striptags', 'sum', 'title', 'tojson', 'trim',\n             'truncate', 'unique', 'upper', 'urlencode', 'urlize', 'wordcount',\n             'wordwrap', 'xmlattr'],\n 'tests': ['!=', '<', '<=', '==', '>', '>=', 'boolean', 'callable', 'defined',\n           'divisibleby', 'eq', 'equalto', 'escaped', 'even', 'false', 'filter',\n           'float', 'ge', 'greaterthan', 'gt', 'in', 'integer', 'iterable',\n           'le', 'lessthan', 'lower', 'lt', 'mapping', 'ne', 'none', 'number',\n           'odd', 'sameas', 'sequence', 'string', 'test', 'true', 'undefined',\n           'upper']}\nGoodbye"
 }
 ],
 "TestInternationalization::test_trans": [
@@ -12153,7 +12153,9 @@ null,
 "sandbox": "SandboxedEnvironment"
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"intercepted operators (Python hook)"
+],
 "source": "{{ 1 + 2 }}",
 "name": null,
 "phase": "render",
@@ -12182,7 +12184,9 @@ null,
 "sandbox": "SandboxedEnvironment"
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"intercepted operators (Python hook)"
+],
 "source": "{{ a + 2 }}",
 "name": null,
 "phase": "render",
@@ -12213,7 +12217,9 @@ null,
 "sandbox": "SandboxedEnvironment"
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"intercepted operators (Python hook)"
+],
 "source": "{{ -1 }}",
 "name": null,
 "phase": "render",
@@ -12242,7 +12248,9 @@ null,
 "sandbox": "SandboxedEnvironment"
 },
 "templates": {},
-"unportable": [],
+"unportable": [
+"intercepted operators (Python hook)"
+],
 "source": "{{ -a }}",
 "name": null,
 "phase": "render",

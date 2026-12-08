@@ -81,6 +81,8 @@ def env_info(env, reasons):
     if env.finalize is not None:
         reasons.append("finalize callable")
         o["finalize"] = "callable"
+    if getattr(env, "intercepted_binops", None) or getattr(env, "intercepted_unops", None):
+        reasons.append("intercepted operators (Python hook)")
     if env.is_async:
         reasons.append("async")
     exts = [e for e in env.extensions]

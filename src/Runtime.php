@@ -50,7 +50,7 @@ final class Runtime
     {
         $this->c = array_map([self::class, 'import'], $context) + $this->env->globals + [
             'namespace' => new JCallable(fn(...$kw) => new JNamespace(array_filter($kw, 'is_string', ARRAY_FILTER_USE_KEY))),
-            'range' => new JCallable(function ($a, $b = null, $c = 1) { if ($b === null) [$a, $b] = [0, $a]; $r = []; for ($i = $a; $c > 0 ? $i < $b : $i > $b; $i += $c) $r[] = $i; return $r; }),
+            'range' => new JCallable(function ($a, $b = null, $c = 1) { if ($b === null) [$a, $b] = [0, $a]; if ($c == 0) throw new TemplateError('range() arg 3 must not be zero'); if (abs(($b - $a) / $c) > 100000) throw new SecurityError('Range too big. The sandbox blocks ranges larger than MAX_RANGE (100000).'); $r = []; for ($i = $a; $c > 0 ? $i < $b : $i > $b; $i += $c) $r[] = $i; return $r; }),
             'dict' => new JCallable(fn(...$kw) => new JDict(array_filter($kw, 'is_string', ARRAY_FILTER_USE_KEY))),
         ];
     }
@@ -94,7 +94,7 @@ final class Runtime
     /** a call of a template value with positional and named arguments */
     public function call(mixed $f, array $args, string $what): mixed
     {
-        if (!$f instanceof JCallable) throw new UndefinedError("$what is " . ($f instanceof JUndefined ? 'undefined' : 'not callable'));
+        if (!$f instanceof JCallable) throw $f instanceof JUndefined && $f->unsafe !== null ? new SecurityError($f->unsafe) : new UndefinedError("$what is " . ($f instanceof JUndefined ? 'undefined' : 'not callable'));
         return ($f->fn)(...$args);
     }
 
@@ -130,13 +130,23 @@ final class Runtime
         throw new TemplateError('Unhashable key ' . self::typeName($k));
     }
 
+    /** the sandbox: methods that would change a list or a dict, and dunder names, are not reachable */
+    private const MUTATORS = ['append' => 1, 'clear' => 1, 'extend' => 1, 'insert' => 1, 'pop' => 1, 'remove' => 1, 'reverse' => 1, 'sort' => 1, 'popitem' => 1, 'setdefault' => 1, 'update' => 1];
+
+    private static function unsafe(mixed $o, string $name): JUndefined
+    {
+        return new JUndefined($name, "access to attribute '$name' of '" . self::typeName($o) . "' object is unsafe.");
+    }
+
     public function attr(mixed $o, string $name): mixed
     {
+        if ($name[0] === '_' && str_starts_with($name, '__') && str_ends_with($name, '__') && !($o instanceof JDict && array_key_exists($name, $o->items))) return self::unsafe($o, $name);
+        if (isset(self::MUTATORS[$name]) && (is_array($o) || $o instanceof JDict && !array_key_exists($name, $o->items))) return self::unsafe($o, $name);
         if ($o instanceof JDict) {
             if (array_key_exists($name, $o->items)) return $o->items[$name];
             return $this->method($o, $name) ?? new JUndefined($name);
         }
-        if ($o instanceof JUndefined) throw new UndefinedError("'" . ($o->name ?: 'value') . "' is undefined (its attribute '$name')");
+        if ($o instanceof JUndefined) throw $o->unsafe !== null ? new SecurityError($o->unsafe) : new UndefinedError("'" . ($o->name ?: 'value') . "' is undefined (its attribute '$name')");
         if ($o instanceof JNamespace) return array_key_exists($name, $o->items) ? $o->items[$name] : new JUndefined($name);
         if (is_array($o) && preg_match('/^\d+$/', $name)) return $o[(int)$name] ?? new JUndefined($name);
         return $this->method($o, $name) ?? new JUndefined($name);
@@ -144,7 +154,7 @@ final class Runtime
 
     public function item(mixed $o, mixed $k): mixed
     {
-        if ($o instanceof JUndefined) throw new UndefinedError("'" . ($o->name ?: 'value') . "' is undefined (its item " . self::repr($k) . ')');
+        if ($o instanceof JUndefined) throw $o->unsafe !== null ? new SecurityError($o->unsafe) : new UndefinedError("'" . ($o->name ?: 'value') . "' is undefined (its item " . self::repr($k) . ')');
         if ($o instanceof JDict) {
             $key = is_string($k) ? $k : self::key($k);
             return array_key_exists($key, $o->items) ? $o->items[$key] : new JUndefined(is_string($k) ? $k : '');
@@ -203,7 +213,8 @@ final class Runtime
                 'find' => new JCallable(fn($s) => ($p = mb_strpos($o, (string)$s)) === false ? -1 : $p),
                 'count' => new JCallable(fn($s) => substr_count($o, (string)$s)),
                 'join' => new JCallable(fn($items) => implode($o, array_map([self::class, 'str'], self::iterable($items)))),
-                'format' => new JCallable(fn(...$a) => self::pyformat($o, $a)),
+                'format' => new JCallable(fn(...$a) => $this->pyformat($o, $a)),
+                'format_map' => new JCallable(fn($d) => $this->pyformat($o, $d instanceof JDict ? $d->items : throw new TemplateError('format_map needs a mapping'))),
                 'isdigit' => new JCallable(fn() => preg_match('/^\d+$/', $o) === 1),
                 default => null,
             };
@@ -284,10 +295,44 @@ final class Runtime
         return $out . $s;
     }
 
-    public static function pyformat(string $f, array $a): string
+    /** str.format(): {}, {0}, {name}, with .attr and [key] lookups (through attr()/item(), so the sandbox applies), !r !s and a format spec */
+    public function pyformat(string $f, array $a): string
     {
         $i = 0;
-        return preg_replace_callback('/\{(\w*)\}/', function ($m) use ($a, &$i) { $k = $m[1] === '' ? $i++ : (preg_match('/^\d+$/', $m[1]) ? (int)$m[1] : $m[1]); return self::str($a[$k] ?? ''); }, $f);
+        return preg_replace_callback('/\{\{|\}\}|\{([^{}!:.\[]*)((?:\.\w+|\[[^\]]*\])*)(?:!([rsa]))?(?::([^{}]*))?\}/', function ($m) use ($a, &$i) {
+            if ($m[0] === '{{') return '{';
+            if ($m[0] === '}}') return '}';
+            $k = $m[1] === '' ? $i++ : (ctype_digit($m[1]) ? (int)$m[1] : $m[1]);
+            if (!array_key_exists($k, $a)) throw new TemplateError(is_int($k) ? 'Replacement index ' . $k . ' out of range for positional args tuple' : "KeyError: '$k'");
+            $v = $a[$k];
+            preg_match_all('/\.(\w+)|\[([^\]]*)\]/', $m[2], $parts, PREG_SET_ORDER);
+            foreach ($parts as $p) $v = isset($p[2]) ? $this->item($v, ctype_digit($p[2]) ? (int)$p[2] : $p[2]) : $this->attr($v, $p[1]);
+            $s = ($m[3] ?? '') === 'r' ? self::repr($v) : self::str($v);
+            return isset($m[4]) && $m[4] !== '' ? self::formatSpec($v, $s, $m[4]) : $s;
+        }, $f);
+    }
+
+    /** the common cases of Python's format specification mini-language: [[fill]align][sign][0][width][.precision][type] */
+    private static function formatSpec(mixed $v, string $s, string $spec): string
+    {
+        if (!preg_match('/^(?:(.)?([<>^=]))?([+ -])?(0)?(\d+)?(?:\.(\d+))?([sdfxXobeEgG%])?$/su', $spec, $m)) throw new TemplateError("Invalid format specifier '$spec'");
+        [, $fill, $align, $sign, $zero, $width, $prec, $type] = $m + array_fill(0, 8, '');
+        if ($type === 'f' || $type === '%') { $s = number_format((float)$v * ($type === '%' ? 100 : 1), $prec === '' ? 6 : (int)$prec, '.', '') . ($type === '%' ? '%' : ''); }
+        elseif ($type === 'd') $s = (string)(int)$v;
+        elseif ($type === 'x' || $type === 'X' || $type === 'o' || $type === 'b') $s = $type === 'b' ? decbin((int)$v) : sprintf('%' . $type, (int)$v);
+        elseif ($prec !== '' && $type === '' && is_string($v)) $s = mb_substr($s, 0, (int)$prec);
+        if ($sign === '+' && is_numeric($v) && $v >= 0) $s = '+' . $s;
+        if ($width === '' || mb_strlen($s) >= (int)$width) return $s;
+        $pad = (int)$width - mb_strlen($s);
+        if ($zero !== '' && $align === '') [$fill, $align] = ['0', '='];
+        $fill = $fill === '' ? ' ' : $fill;
+        $align = $align === '' ? (is_string($v) ? '<' : '>') : $align;
+        return match ($align) {
+            '<' => $s . str_repeat($fill, $pad),
+            '^' => str_repeat($fill, intdiv($pad, 2)) . $s . str_repeat($fill, $pad - intdiv($pad, 2)),
+            '=' => (($s[0] ?? '') === '-' || ($s[0] ?? '') === '+' ? $s[0] . str_repeat($fill, $pad) . substr($s, 1) : str_repeat($fill, $pad) . $s),
+            default => str_repeat($fill, $pad) . $s,
+        };
     }
 
     public static function truthy(mixed $v): bool
@@ -570,7 +615,7 @@ final class Runtime
                     'floor' => floor($v * 10 ** $p) / 10 ** $p,
                     default => round((float)$v, $p, PHP_ROUND_HALF_EVEN),
                 };
-            case 'attr': return $v instanceof JDict ? ($this->method($v, (string)$a[0]) ?? new JUndefined((string)$a[0])) : $this->attr($v, (string)$a[0]);
+            case 'attr': return $v instanceof JDict && !str_starts_with((string)$a[0], '__') ? ($this->method($v, (string)$a[0]) ?? new JUndefined((string)$a[0])) : $this->attr($v, (string)$a[0]);
             case 'truncate':
                 $s = self::str($v);
                 [$len, $killwords, $end, $leeway] = [(int)($a[0] ?? $kw['length'] ?? 255), (bool)($a[1] ?? $kw['killwords'] ?? false), (string)($a[2] ?? $kw['end'] ?? '...'), (int)($a[3] ?? $kw['leeway'] ?? 5)];

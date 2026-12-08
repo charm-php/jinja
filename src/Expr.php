@@ -142,6 +142,11 @@ final class Expr
                 $e = ['filter', $name, $e, $args, $kw];
                 continue;
             }
+            if ($this->peek() === ['op', '('] && $e[0] === 'filter') {   // ({{ x | attr("format")(y) }})
+                [$args, $kw] = $this->args();
+                $e = ['call', $e, $args, $kw];
+                continue;
+            }
             if ($this->accept('name', 'is')) {
                 $neg = (bool)$this->accept('name', 'not');
                 $nt = $this->accept('name') ?? $this->need('op');
