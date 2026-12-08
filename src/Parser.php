@@ -60,7 +60,7 @@ final class Parser
             if ($kind === 'ls' || $kind === 'lc') {
                 $e = strpos($s, "\n", $k);
                 if ($e === false) $e = $n;
-                if ($kind === 'ls') { $raw[] = ['stmt', trim(substr($s, $k, $e - $k)), '', 'N', $j]; $i = min($n, $e + 1); }
+                if ($kind === 'ls') { $raw[] = ['stmt', preg_replace('/\s*:$/', '', trim(substr($s, $k, $e - $k))), '', 'N', $j]; $i = min($n, $e + 1); }
                 else { $i = $e; }
                 continue;
             }
@@ -106,7 +106,7 @@ final class Parser
                 $i = $mm[0][1] + strlen($mm[0][0]);
                 continue;
             }
-            $raw[] = [$kind === 'v' ? 'var' : 'stmt', $inner, $left, $right, $j];
+            $raw[] = [$kind === 'v' ? 'var' : 'stmt', $kind === 'b' ? preg_replace('/\s*:$/', '', $inner) : $inner, $left, $right, $j];
         }
         // whitespace: '-' strips all whitespace on that side; lstrip_blocks the spaces before a block tag or comment on its own line (not with '+');
         // trim_blocks the first newline after one
@@ -146,13 +146,26 @@ final class Parser
         $params = [];
         if (trim($src) !== '') {
             $e = new Expr($src);
+            $seenDefault = false;
             do {
+                if ($e->atEnd()) break;   // (a trailing comma)
                 $p = $e->need('name')[1];
-                $params[] = [$p, $e->accept('op', '=') ? $e->expr() : null];
+                $default = $e->accept('op', '=') ? $e->expr() : null;
+                if ($default !== null) $seenDefault = true;
+                elseif ($seenDefault) throw new TemplateSyntaxError('non-default argument follows default argument');
+                if ($p === 'caller' && $default === null) throw new TemplateSyntaxError('When defining macros or call blocks the special "caller" argument must be omitted or be given a default.');
+                $params[] = [$p, $default];
             } while ($e->accept('op', ','));
             $e->end();
         }
         return $params;
+    }
+
+    /** "name" or "name as alias" items of {% from %}, and the trailing "with context" / "without context" */
+    private function context(string &$rest, bool $default, bool &$explicit = false): bool
+    {
+        if (preg_match('/\s*(?<![\w])(with|without)\s+context\s*$/', $rest, $m)) { $rest = substr($rest, 0, -strlen($m[0])); $explicit = true; return $m[1] === 'with'; }
+        return $default;
     }
 
     /** nodes until a statement whose keyword is in $ends (left unconsumed) */
@@ -183,29 +196,46 @@ final class Parser
                     $out[] = ['if', $branches, $else];
                     break;
                 case 'for':
-                    if (!preg_match('/^(.+?)\s+in\s+(.+)$/s', $rest, $m)) throw new TemplateSyntaxError("Bad {% for $rest %}");
-                    $targets = array_map('trim', explode(',', trim($m[1], '() ')));
-                    foreach ($targets as $t) if (!preg_match('/^\w+$/', $t)) throw new TemplateSyntaxError("Unsupported loop target '$t' (nested unpacking)");
-                    $e = new Expr($m[2]);
+                    $e = new Expr($rest);
+                    $target = $e->targets();
+                    $e->need('name', 'in');
                     $iter = $e->expr(false);
                     $cond = $e->accept('name', 'if') ? $e->expr() : null;
+                    $recursive = (bool)$e->accept('name', 'recursive');
                     $e->end();
+                    if (str_contains(json_encode($target), '"loop"')) throw new TemplateSyntaxError("Can't assign to special loop variable in for-loop target");
                     $body = $this->block(['else', 'endfor']);
                     $else = [];
                     if (str_starts_with($this->toks[$this->at][1] ?? '', 'else')) { $this->at++; $else = $this->block(['endfor']); }
                     $this->at++;
-                    $out[] = ['for', $targets, $iter, $cond, $body, $else];
+                    $out[] = ['for', $target, $iter, $cond, $body, $else, $recursive];
                     break;
                 case 'set':
-                    if (preg_match('/^([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_]\w*)*)\s*=(?!=)(.*)$/s', $rest, $m)) {
-                        $out[] = ['set', array_map('trim', explode(',', $m[1])), (new Expr($m[2]))->whole()];
-                    } else {   // a block set
-                        $name = trim($rest);
-                        if (!preg_match('/^\w+$/', $name)) throw new TemplateSyntaxError("Bad {% set $rest %}");
+                    $e = new Expr($rest);
+                    $target = $e->targets(true);
+                    if ($e->accept('op', '=')) {
+                        $out[] = ['set', $target, $e->whole()];
+                    } else {   // a block set, with optional filters: {% set x | trim %}...{% endset %}
+                        if ($target[0] !== 'name') throw new TemplateSyntaxError("Bad {% set $rest %}");
+                        $chain = $e->atEnd() ? null : (new Expr('__filtered__ ' . trim(substr($rest, strpos($rest, '|') ?: strlen($rest)))))->whole();
                         $body = $this->block(['endset']);
                         $this->at++;
-                        $out[] = ['setblock', $name, $body];
+                        $out[] = ['setblock', $target[1], $chain, $body];
                     }
+                    break;
+                case 'with':
+                    $e = new Expr($rest);
+                    $pairs = [];
+                    while (!$e->atEnd()) {
+                        $name = $e->need('name')[1];
+                        $e->need('op', '=');
+                        $pairs[] = [$name, $e->expr()];
+                        if (!$e->accept('op', ',')) break;
+                    }
+                    $e->end();
+                    $body = $this->block(['endwith']);
+                    $this->at++;
+                    $out[] = ['with', $pairs, $body];
                     break;
                 case 'macro':
                     if (!preg_match('/^(\w+)\s*\((.*)\)\s*$/s', $rest, $m)) throw new TemplateSyntaxError("Bad {% macro $rest %}");
@@ -229,39 +259,56 @@ final class Parser
                     $out[] = ['filterblock', (new Expr('__filtered__ | ' . $rest))->whole(), '__filtered__', $body];
                     break;
                 case 'block':
-                    if (!preg_match('/^(\w+)$/', $rest, $m)) throw new TemplateSyntaxError("Unsupported {% block $rest %} (scoped blocks are not supported)");
+                    if (!preg_match('/^(\w+)(\s+scoped)?(\s+required)?$/', $rest, $m)) throw new TemplateSyntaxError("expected token 'end of statement block' in {% block $rest %}");
+                    $scoped = ($m[2] ?? '') !== '';
+                    $required = ($m[3] ?? '') !== '';
                     $body = $this->block(['endblock']);
                     $this->at++;
-                    $out[] = ['block', $m[1], $body];
+                    if ($required) foreach ($body as $b) if (!($b[0] === 'text' && trim($b[1]) === '')) throw new TemplateSyntaxError('Required blocks can only contain comments or whitespace');
+                    $out[] = ['block', $m[1], $body, $scoped, $required];
                     break;
                 case 'extends':
                     $out[] = ['extends', (new Expr($rest))->whole()];
                     break;
                 case 'include':
                     $ignore = (bool)preg_match('/\s+ignore\s+missing(?=\s|$)/', $rest);
-                    $rest = trim(preg_replace(['/\s+ignore\s+missing(?=\s|$)/', '/\s+with\s+context\s*$/'], '', $rest));
-                    if (preg_match('/\s+without\s+context\s*$/', $rest)) throw new TemplateSyntaxError('{% include ... without context %} is not supported');
-                    $out[] = ['include', (new Expr($rest))->whole(), $ignore];
+                    $rest = trim(preg_replace('/\s+ignore\s+missing(?=\s|$)/', '', $rest));
+                    $ctx = $this->context($rest, true);
+                    $out[] = ['include', (new Expr($rest))->whole(), $ignore, $ctx];
                     break;
                 case 'import':
-                    if (!preg_match('/^(.+?)\s+as\s+(\w+)(?:\s+with(?:out)?\s+context)?$/s', $rest, $m)) throw new TemplateSyntaxError("Bad {% import $rest %}");
-                    $out[] = ['import', (new Expr($m[1]))->whole(), $m[2]];
+                    $ctx = $this->context($rest, false);
+                    if (!preg_match('/^(.+?)\s+as\s+(\w+)$/s', $rest, $m)) throw new TemplateSyntaxError("Bad {% import $rest %}");
+                    $out[] = ['import', (new Expr($m[1]))->whole(), $m[2], $ctx];
                     break;
                 case 'from':
-                    if (!preg_match('/^(.+?)\s+import\s+(.+?)(?:\s+with(?:out)?\s+context)?$/s', $rest, $m)) throw new TemplateSyntaxError("Bad {% from $rest %}");
+                    $explicit = false;
+                    $ctx = $this->context($rest, false, $explicit);
+                    if (!preg_match('/^(.+?)\s+import\s+(.*)$/s', $rest, $m)) throw new TemplateSyntaxError("Bad {% from $rest %}");
                     $pairs = [];
-                    foreach (explode(',', $m[2]) as $item) {
+                    $list = explode(',', $m[2]);
+                    if ($explicit && trim(end($list)) === '' && count($list) > 1) array_pop($list);   // (a trailing comma is allowed before "with context")
+                    foreach ($list as $item) {
                         if (!preg_match('/^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/', $item, $q)) throw new TemplateSyntaxError("Bad {% from $rest %}");
                         $pairs[] = [$q[1], $q[2] ?? $q[1]];
                     }
-                    $out[] = ['from', (new Expr($m[1]))->whole(), $pairs];
+                    $out[] = ['from', (new Expr($m[1]))->whole(), $pairs, $ctx];
                     break;
-                                case 'generation':   // (transformers' assistant mask marker: its content as it is)
+                case 'generation':   // (transformers' assistant mask marker: its content as it is)
                     $out[] = ['group', $this->block(['endgeneration'])];
                     $this->at++;
                     break;
                 case 'break': case 'continue':
                     $out[] = [$kw];
+                    break;
+                case 'autoescape':
+                    $expr = (new Expr($rest))->whole();
+                    $body = $this->block(['endautoescape']);
+                    $this->at++;
+                    $out[] = ['autoescape', $expr, $body];
+                    break;
+                case 'print':
+                    $out[] = ['print', (new Expr($rest))->whole()];
                     break;
                 case 'do':
                     $out[] = ['do', (new Expr($rest))->whole()];

@@ -24,6 +24,12 @@ MSG = [{'role': 'user', 'content': 'Hi'}]
 for _n, _s, _v in S: c(_n, _s, dict(_v, messages=MSG))
 
 # --- more cases, hf environment
+c('for-nested-unpack', "{% for i, (a, b) in [(0, (1, 2))] %}{{ i }}{{ a }}{{ b }}{% endfor %}", {}, env='plain')
+c('with', "{% with a = 1 %}{{ a }}{% endwith %}", {}, env='plain')
+c('autoescape-block', "{% autoescape true %}{{ '<' }}{% endautoescape %}", {}, env='plain')
+c('for-recursive', "{% for x in [[1, [2]]] recursive %}{{ x }}{{ loop(x[1:]) if x is iterable }}{% endfor %}", {}, env='plain')
+c('set-filter-block', "{% set x | upper %}abc{% endset %}{{ x }}", {}, env='plain')
+c('loop-changed', "{% for x in [1, 1, 2] %}{{ loop.changed(x) }}{% endfor %}", {}, env='plain')
 c('trim-lstrip-basic', "  {% set a = 1 %}\n  {{ a }}\n\t{# note #}\nx\n  {%- if a %}\ny\n  {%+ endif %}\nz")
 c('comment-trim', "a {#- gone -#} b\n{# c #}\nd")
 c('raw', "{% raw %}{{ not }} {% parsed %}{% endraw %}|{%- raw -%} {{ x }} {%- endraw %}")
@@ -151,12 +157,6 @@ c('from-import', "{% from 'mac' import m %}{{ m() }}{% from 'mac' import m as n 
 # --- not supported: jinja2 renders these, charm/jinja refuses with a TemplateError
 U = [
     ('groupby', 'plain', "{% for g in xs | groupby('k') %}{{ g.grouper }}:{{ g.list | length }};{% endfor %}", {'xs': [{'k': 'a'}, {'k': 'b'}, {'k': 'a'}]}),
-    ('for-nested-unpack', 'plain', "{% for i, (a, b) in [(0, (1, 2))] %}{{ i }}{{ a }}{{ b }}{% endfor %}", {}),
-    ('with', 'plain', "{% with a = 1 %}{{ a }}{% endwith %}", {}),
-    ('autoescape-block', 'plain', "{% autoescape true %}{{ '<' }}{% endautoescape %}", {}),
-    ('for-recursive', 'plain', "{% for x in [[1, [2]]] recursive %}{{ x }}{{ loop(x[1:]) if x is iterable }}{% endfor %}", {}),
-    ('set-filter-block', 'plain', "{% set x | upper %}abc{% endset %}{{ x }}", {}),
-    ('loop-changed', 'plain', "{% for x in [1, 1, 2] %}{{ loop.changed(x) }}{% endfor %}", {}),
     ('cycler', 'plain', "{% set c = cycler('a', 'b') %}{{ c.next() }}{{ c.next() }}{{ c.next() }}", {}),
     ('joiner', 'plain', "{% set j = joiner(',') %}{{ j() }}a{{ j() }}b", {}),
     ('lipsum', 'plain', "{{ lipsum(1) | length > 5 }}", {}),

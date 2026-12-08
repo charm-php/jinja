@@ -151,7 +151,9 @@ final class Environment
 
     private function options(): string
     {
-        return 'php2' . ($this->trimBlocks ? 't' : 'f') . ($this->lstripBlocks ? 't' : 'f') . ($this->autoescape ? 't' : 'f') . ($this->keepTrailingNewline ? 't' : 'f')
+        static $code;   // (the generated code depends on the compiler and the parser: a changed file, a new key)
+        $code ??= filemtime(__DIR__ . '/Compiler.php') . filemtime(__DIR__ . '/Parser.php');
+        return "php2$code" . ($this->trimBlocks ? 't' : 'f') . ($this->lstripBlocks ? 't' : 'f') . ($this->autoescape ? 't' : 'f') . ($this->keepTrailingNewline ? 't' : 'f')
             . md5(json_encode([$this->blockStart, $this->blockEnd, $this->variableStart, $this->variableEnd, $this->commentStart, $this->commentEnd, $this->lineStatementPrefix, $this->lineCommentPrefix, $this->newlineSequence, $this->undefined]));
     }
 
@@ -167,7 +169,7 @@ final class Environment
         }
         if (!is_array($set)) {
             $tree = (new Parser($source(), $this))->parse();
-            $php = (new Compiler())->generate($tree);
+            $php = (new Compiler())->generate($tree, $this->autoescape);
             $this->logger?->debug('charm/jinja: compiled a template', ['key' => $key]);
             if ($cache instanceof FilesystemCache) {
                 $before = $cache->status();

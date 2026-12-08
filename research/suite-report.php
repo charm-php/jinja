@@ -14,6 +14,7 @@ foreach (Jinja2Suite::cases() as $id => $rec) {
     $why = Jinja2Suite::run($rec);
     if ($why === null) $stats[$file]['pass']++; else { $stats[$file]['fail']++; $xfail[$id] = substr(strtok($why, "\n"), 0, 160); }
 }
+if (in_array('--new', $argv)) { $old = Jinja2Suite::expectedFailures(); foreach ($xfail as $id => $why) if (!isset($old[$id])) echo "NEW FAIL $id: $why\n"; foreach ($old as $id => $why) if (!isset($xfail[$id]) && !isset($old[$id]['x'])) echo "NOW PASSES $id\n"; }
 if (in_array('--write', $argv)) file_put_contents(__DIR__ . '/../tests/data/jinja2-suite-xfail.json', json_encode($xfail, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
 echo "| jinja2 test file | cases | portable | passing | expected to fail | unportable |\n|---|---:|---:|---:|---:|---:|\n";
 $t = array_fill_keys(['portable', 'pass', 'fail', 'unportable'], 0);

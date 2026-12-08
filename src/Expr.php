@@ -9,18 +9,25 @@ final class Expr
 
     public function __construct(string $src)
     {
-        $re = '/\s*(?:(?<num>\d+\.\d*(?:[eE][-+]?\d+)?|\d+(?:[eE][-+]?\d+)?)|(?<str>"(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\')|(?<name>[A-Za-z_]\w*)|(?<op>\/\/|\*\*|==|!=|<=|>=|[-+*\/%~<>=()\[\]{}.,:|?!]))/As';
+        $re = '/\s*(?:(?<num>0[bB](?:_?[01])+|0[oO](?:_?[0-7])+|0[xX](?:_?[0-9a-fA-F])+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][-+]?\d+(?:_\d+)*)?)|(?<str>"(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\')|(?<name>[A-Za-z_]\w*)|(?<op>\/\/|\*\*|==|!=|<=|>=|[-+*\/%~<>=()\[\]{}.,:|?!]))/As';
         $n = strlen($src);
         $at = 0;
         while ($at < $n) {
             if (strspn($src, " \t\n\r\x0B\f", $at) === $n - $at) break;
             if (!preg_match($re, $src, $m, 0, $at)) throw new TemplateSyntaxError('Cannot read the expression at: ' . substr($src, $at, 40));
             $at += strlen($m[0]);
-            if (($m['num'] ?? '') !== '') $this->t[] = ['num', str_contains($m['num'], '.') || stripos($m['num'], 'e') !== false ? (float)$m['num'] : (int)$m['num']];
+            if (($m['num'] ?? '') !== '') $this->t[] = ['num', self::number($m['num'])];
             elseif (($m['str'] ?? '') !== '') $this->t[] = ['str', self::unquote($m['str'])];
             elseif (($m['name'] ?? '') !== '') $this->t[] = ['name', $m['name']];
             else $this->t[] = ['op', $m['op']];
         }
+    }
+
+    private static function number(string $n): int|float
+    {
+        $n = str_replace('_', '', $n);
+        if (preg_match('/^0([bBoOxX])(.+)$/', $n, $m)) return intval($m[2], ['b' => 2, 'o' => 8, 'x' => 16][strtolower($m[1])]);
+        return str_contains($n, '.') || stripos($n, 'e') !== false ? (float)$n : (int)$n;
     }
 
     private static function unquote(string $s): string
@@ -59,6 +66,42 @@ final class Expr
     {
         return $this->accept($type, $v) ?? throw new TemplateSyntaxError("Expected $type " . ($v ?? '') . ', found ' . json_encode($this->peek()[1] ?? 'the end'));
     }
+
+    /**
+     * The target of an assignment or a for: a name, a namespace attribute (name.attr), or a parenthesised list of targets.
+     * @return array ['name', n] | ['attr', n, a] | ['tuple', [targets]]
+     */
+    public function target(bool $attrs = false): array
+    {
+        if ($this->accept('op', '(')) {
+            $items = [];
+            while (!$this->accept('op', ')')) {
+                $items[] = $this->target($attrs);
+                if (!$this->accept('op', ',')) { $this->need('op', ')'); break; }
+            }
+            return ['tuple', $items];
+        }
+        $name = $this->need('name')[1];
+        if (in_array($name, ['true', 'false', 'none', 'True', 'False', 'None'], true)) throw new TemplateSyntaxError("can't assign to '$name'");
+        if ($attrs && $this->accept('op', '.')) return ['attr', $name, $this->need('name')[1]];
+        return ['name', $name];
+    }
+
+    /** targets separated by commas (a, b), as a single target or a tuple of them */
+    public function targets(bool $attrs = false): array
+    {
+        $first = $this->target($attrs);
+        if ($this->peek() !== ['op', ',']) return $first;
+        $items = [$first];
+        while ($this->accept('op', ',')) {
+            $p = $this->peek();
+            if ($p === null || ($p[0] === 'name' && $p[1] === 'in') || ($p[0] === 'op' && $p[1] === '=')) break;
+            $items[] = $this->target($attrs);
+        }
+        return ['tuple', $items];
+    }
+
+    public function atEnd(): bool { return $this->i >= count($this->t); }
 
     /** a full expression; $ternary false: without "if ... else" (a for's iterable, which an "if" filter may follow) */
     public function expr(bool $ternary = true): array

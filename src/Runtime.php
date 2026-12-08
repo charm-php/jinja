@@ -10,12 +10,15 @@ final class Runtime
     /** @var array<string, list<\Closure>> the bodies of each block, the most derived template's first */
     public array $blocks = [];
 
-    public function __construct(public readonly Environment $env) {}
+    /** autoescape is on: set from the environment, and by {% autoescape %} */
+    public bool $esc;
+
+    public function __construct(public readonly Environment $env) { $this->esc = $env->autoescape; }
 
     /** a PHP value as a template value: arrays that are not lists (and objects) become dicts, recursively */
     public static function import(mixed $v): mixed
     {
-        if ($v instanceof JDict || $v instanceof JNamespace || $v instanceof Undefined || $v instanceof JCallable) return $v;
+        if ($v instanceof JDict || $v instanceof JNamespace || $v instanceof Undefined || $v instanceof JCallable || $v instanceof Markup) return $v;
         if ($v instanceof \Closure) return new JCallable(fn(...$a) => self::import($v(...self::export($a))));
         if ($v instanceof \JsonSerializable) $v = $v->jsonSerialize();
         if (is_object($v)) $v = get_object_vars($v) ?: new JDict();
@@ -80,9 +83,10 @@ final class Runtime
         $ns->items[$attr] = $v;
     }
 
-    public static function imported(JDict $module, string $what): mixed
+    /** a name of an imported module; undefined (an error when used) if it does not export it */
+    public function imported(JDict $module, string $what): mixed
     {
-        return array_key_exists($what, $module->items) ? $module->items[$what] : throw new TemplateError("The imported template has no '$what'");
+        return array_key_exists($what, $module->items) ? $module->items[$what] : new ($this->env->undefined)($what);
     }
 
     public static function neg(mixed $v): mixed
@@ -94,22 +98,61 @@ final class Runtime
     /** a call of a template value with positional and named arguments */
     public function call(mixed $f, array $args, string $what): mixed
     {
+        if ($f instanceof JDict && $f->call !== null) return ($f->call)(...$args);
         if (!$f instanceof JCallable) throw $f instanceof Undefined && $f->unsafe !== null ? new SecurityError($f->unsafe) : new UndefinedError("$what is " . ($f instanceof Undefined ? 'undefined' : 'not callable'));
         return ($f->fn)(...$args);
     }
 
-    public function renderBlock(string $name, int $level = 0): string
+    /** {% block %}: renders where the parent places it; a child template's own blocks are rendered by the parent */
+    public function renderBlock(string $name, ?array $locals = null): string
     {
-        if ($this->parent !== null) return '';   // (a child template's blocks are rendered where the parent places them)
-        $chain = $this->blocks[$name];
-        $saved = $this->c['super'] ?? null;
-        $had = array_key_exists('super', $this->c);
-        $this->c['super'] = new JCallable(fn() => $level + 1 < count($chain) ? $this->renderBlock($name, $level + 1) : throw new TemplateError("Block '$name' has no parent block"));
+        return $this->parent !== null ? '' : $this->callBlock($name, 0, $locals);
+    }
+
+    /** a block of the chain: $level 0 is the most derived; $locals (a scoped block) are visible to it */
+    public function callBlock(string $name, int $level, ?array $locals = null): string
+    {
+        $chain = $this->blocks[$name] ?? throw new TemplateRuntimeError("Block '$name' not found");
+        $saved = $this->c;
+        if ($locals !== null) $this->c = $locals + $this->c;
+        $this->c['super'] = new JCallable(function () use ($name, $level, $chain) {
+            $r = $level + 1 < count($chain) ? $this->callBlock($name, $level + 1) : throw new UndefinedError("there is no parent block called '$name'.");
+            return $this->esc ? new Markup($r) : $r;
+        });
         try {
             return $chain[$level]($this);
         } finally {
-            if ($had) $this->c['super'] = $saved; else unset($this->c['super']);
+            if ($locals !== null) $this->c = $saved;
+            elseif (array_key_exists('super', $saved)) $this->c['super'] = $saved['super'];
+            else unset($this->c['super']);
         }
+    }
+
+    /** {% extends %}: the parent's blocks join the chain now, so self.name() sees them */
+    public function extend(Template $parent): void
+    {
+        if ($this->parent !== null) throw new TemplateRuntimeError('extended multiple times');
+        $this->parent = $parent;
+        foreach ($parent->blocks() as $name => $block) $this->blocks[$name][] = $block;
+    }
+
+    /** self: its attributes are the template's blocks, callable */
+    public function self(): JDict
+    {
+        $d = [];
+        foreach ($this->blocks as $name => $_) $d[$name] = new JCallable(function () use ($name) { $r = $this->callBlock($name, 0); return $this->esc ? new Markup($r) : $r; });
+        return new JDict($d);
+    }
+
+    /** {% include %}: a name, or a list of names of which the first that exists is used */
+    public function include(mixed $names, bool $ignoreMissing, ?array $ctx): string
+    {
+        foreach (is_array($names) ? $names : [$names] as $name) {
+            $t = $this->env->load(self::str($name), true);
+            if ($t !== null) return $t->render($ctx ?? []);
+        }
+        if ($ignoreMissing) return '';
+        throw new TemplateNotFound(is_array($names) ? 'none of the templates exist: ' . implode(', ', array_map([self::class, 'str'], $names)) : "Template '" . self::str($names) . "' not found");
     }
 
     /** the items a loop goes over: a list's, a dict's keys, a string's characters */
@@ -197,9 +240,20 @@ final class Runtime
         return $isStr ? implode('', $r) : $r;
     }
 
+    /** Markup's methods: those of its text, with the text arguments escaped and a text result Markup again */
+    private function markupMethod(Markup $o, string $name): ?JCallable
+    {
+        $m = $this->method($o->text, $name);
+        if ($m === null) return null;
+        $esc = fn($x) => $x instanceof Markup ? $x->text : (is_string($x) ? Markup::escape($x)->text : (is_array($x) ? array_map(fn($y) => $y instanceof Markup ? $y->text : (is_string($y) ? Markup::escape($y)->text : $y), $x) : $x));
+        $wrap = fn($r) => is_string($r) ? new Markup($r) : (is_array($r) ? array_map(fn($y) => is_string($y) ? new Markup($y) : $y, $r) : $r);
+        return new JCallable(fn(...$a) => $wrap(($m->fn)(...array_map($esc, $a))));
+    }
+
     /** the bound methods of strings, dicts and lists that templates call */
     public function method(mixed $o, string $name): ?JCallable
     {
+        if ($o instanceof Markup) return $this->markupMethod($o, $name);
         if (is_string($o)) {
             return match ($name) {
                 'startswith' => new JCallable(fn($p) => self::anyOf($p, fn($x) => str_starts_with($o, (string)$x))),
@@ -347,6 +401,7 @@ final class Runtime
         if ($v instanceof JNamespace || $v instanceof JCallable) return true;
         if (is_array($v)) return $v !== [];
         if (is_string($v)) return $v !== '';
+        if ($v instanceof Markup) return $v->text !== '';
         if (is_float($v)) return $v != 0.0;
         return (bool)$v;
     }
@@ -358,6 +413,7 @@ final class Runtime
 
     public static function binary(string $op, mixed $a, mixed $b): mixed
     {
+        if ($a instanceof Markup || $b instanceof Markup) return self::markupBinary($op, $a, $b);
         if ($op === '~') return self::str($a) . self::str($b);
         if ($op === '+') {
             if (is_string($a) && is_string($b)) return $a . $b;
@@ -377,6 +433,42 @@ final class Runtime
         };
     }
 
+    /** Markup + text escapes the text; Markup * n and Markup % args stay Markup */
+    private static function markupBinary(string $op, mixed $a, mixed $b): mixed
+    {
+        if ($op === '+' || $op === '~') {
+            if (($a instanceof Markup || is_string($a)) && ($b instanceof Markup || is_string($b)) || $op === '~') return new Markup(Markup::escape($a)->text . Markup::escape($b)->text);
+            throw new TemplateError('can only concatenate str (not "' . self::typeName($a instanceof Markup ? $b : $a) . '") to str');
+        }
+        if ($op === '*' && $a instanceof Markup && is_int($b)) return new Markup(str_repeat($a->text, max(0, $b)));
+        if ($op === '%' && $a instanceof Markup) return new Markup(self::percent($a->text, array_map([Markup::class, 'escape'], is_array($b) ? $b : [$b])));
+        throw new TemplateError("Unsupported operand type for $op: Markup");
+    }
+
+    /** what {{ x }} prints when autoescape may be on */
+    public function out(mixed $v): string
+    {
+        return $this->esc ? self::escape($v) : self::str($v);
+    }
+
+    /** a ~ b when autoescape may be on */
+    public function cat(mixed $a, mixed $b): mixed
+    {
+        return $this->esc ? self::mjoin($a, $b) : self::str($a) . self::str($b);
+    }
+
+    /** {{ }} under autoescape */
+    public static function escape(mixed $v): string
+    {
+        return $v instanceof Markup ? $v->text : (is_string($v) ? strtr($v, ['&' => '&amp;', '<' => '&lt;', '>' => '&gt;', "'" => '&#39;', '"' => '&#34;']) : Markup::escape($v)->text);
+    }
+
+    /** a ~ b under autoescape: Markup if either is, with the other escaped */
+    public static function mjoin(mixed $a, mixed $b): mixed
+    {
+        return $a instanceof Markup || $b instanceof Markup ? new Markup(Markup::escape($a)->text . Markup::escape($b)->text) : self::str($a) . self::str($b);
+    }
+
     /** "%s" % x (the %s and %d forms) */
     public static function percent(string $f, array $a): string
     {
@@ -386,6 +478,8 @@ final class Runtime
 
     public static function eq(mixed $a, mixed $b): bool
     {
+        if ($a instanceof Markup) $a = $a->text;
+        if ($b instanceof Markup) $b = $b->text;
         if (is_string($a) && is_string($b)) return $a === $b;
         if ($a instanceof Undefined || $b instanceof Undefined) return $a instanceof Undefined && $b instanceof Undefined;
         $na = is_int($a) || is_float($a) || is_bool($a);
@@ -406,6 +500,8 @@ final class Runtime
 
     public static function compare(string $op, mixed $a, mixed $b): bool
     {
+        if ($a instanceof Markup) $a = $a->text;
+        if ($b instanceof Markup) $b = $b->text;
         if ($op === '==') return self::eq($a, $b);
         if ($op === '!=') return !self::eq($a, $b);
         $ok = ((is_int($a) || is_float($a) || is_bool($a)) && (is_int($b) || is_float($b) || is_bool($b))) || (is_string($a) && is_string($b)) || (is_array($a) && is_array($b));
@@ -416,6 +512,8 @@ final class Runtime
 
     public static function contains(mixed $hay, mixed $needle): bool
     {
+        if ($hay instanceof Markup) $hay = $hay->text;
+        if ($needle instanceof Markup) $needle = $needle->text;
         if (is_string($hay)) {
             if (!is_string($needle)) throw new TemplateError("'in <string>' requires string as left operand, not " . self::typeName($needle));
             return str_contains($hay, $needle);
@@ -431,7 +529,7 @@ final class Runtime
     {
         return match (true) {
             $v === null => 'NoneType', is_bool($v) => 'bool', is_int($v) => 'int', is_float($v) => 'float', is_string($v) => 'str',
-            is_array($v) => 'list', $v instanceof JDict => 'dict', $v instanceof Undefined => 'Undefined', $v instanceof JNamespace => 'Namespace', default => 'function',
+            $v instanceof Markup => 'Markup', is_array($v) => 'list', $v instanceof JDict => 'dict', $v instanceof Undefined => 'Undefined', $v instanceof JNamespace => 'Namespace', default => 'function',
         };
     }
 
@@ -440,6 +538,7 @@ final class Runtime
     {
         if (is_string($v)) return $v;
         if ($v instanceof Undefined) return $v->print();
+        if ($v instanceof Markup) return $v->text;
         return self::repr($v);
     }
 
@@ -538,8 +637,11 @@ final class Runtime
         return $v;
     }
 
+    private const MARKUP_TEXT = ['upper' => 1, 'lower' => 1, 'capitalize' => 1, 'title' => 1, 'trim' => 1, 'center' => 1, 'indent' => 1, 'truncate' => 1, 'wordwrap' => 1, 'reverse' => 1];
+
     public function filter(string $name, mixed $v, array $a, array $kw): mixed
     {
+        if ($v instanceof Markup && isset(self::MARKUP_TEXT[$name])) { $r = $this->filter($name, $v->text, $a, $kw); return is_string($r) ? new Markup($r) : $r; }
         if (isset($this->env->filters[$name])) return self::import(($this->env->filters[$name])(self::export($v), ...self::export($a), ...self::export($kw)));
         switch ($name) {
             case 'trim': return self::strip(self::str($v), $a[0] ?? $kw['chars'] ?? null, 3);
@@ -547,11 +649,12 @@ final class Runtime
                 $plain = $this->env->plainJson;
                 $indent = isset($a[0]) || isset($kw['indent']) ? (int)($a[0] ?? $kw['indent']) : null;
                 $json = self::json($v, $indent, $kw['separators'] ?? null, (bool)($kw['sort_keys'] ?? !$plain), !$plain);
-                return $plain ? $json : strtr($json, ['<' => '\\u003c', '>' => '\\u003e', '&' => '\\u0026', "'" => '\\u0027']);
+                return $plain ? $json : new Markup(strtr($json, ['<' => '\\u003c', '>' => '\\u003e', '&' => '\\u0026', "'" => '\\u0027']));
             case 'length': case 'count': return self::length($v);
-            case 'string': return self::str($v);
-            case 'safe': return $v;
-            case 'e': case 'escape': case 'forceescape': return strtr(self::str($v), ['&' => '&amp;', '<' => '&lt;', '>' => '&gt;', "'" => '&#39;', '"' => '&#34;']);
+            case 'string': return $v instanceof Markup ? $v : self::str($v);
+            case 'safe': return $v instanceof Markup ? $v : new Markup(self::str($v));
+            case 'e': case 'escape': return Markup::escape($v);
+            case 'forceescape': return Markup::escape(self::str($v));
             case 'default': case 'd':
                 $bool = (bool)($a[1] ?? $kw['boolean'] ?? false);
                 return ($v instanceof Undefined || ($bool && !self::truthy($v))) ? (array_key_exists(0, $a) ? $a[0] : (array_key_exists('default_value', $kw) ? $kw['default_value'] : '')) : $v;
@@ -567,7 +670,16 @@ final class Runtime
                 usort($pairs, function ($x, $y) use ($by, $cs) { $p = $x[$by === 'value' ? 1 : 0]; $q = $y[$by === 'value' ? 1 : 0]; if (!$cs && is_string($p) && is_string($q)) { $p = mb_strtolower($p); $q = mb_strtolower($q); } return is_string($p) ? strcmp($p, $q) : $p <=> $q; });
                 if ($a[2] ?? $kw['reverse'] ?? false) $pairs = array_reverse($pairs);
                 return $pairs;
-            case 'replace': return ($c = $a[2] ?? $kw['count'] ?? null) === null ? str_replace(self::str($a[0]), self::str($a[1]), self::str($v)) : self::replaceN(self::str($v), self::str($a[0]), self::str($a[1]), (int)$c);
+            case 'replace':
+                if ($this->esc || $v instanceof Markup) {   // (the text is escaped unless it is Markup; so are the arguments of a Markup's replace)
+                    $htmlish = $v instanceof Markup || $a[0] instanceof Markup || $a[1] instanceof Markup;
+                    $c = $a[2] ?? $kw['count'] ?? null;
+                    if ($htmlish) { $t = Markup::escape($v)->text; $x = Markup::escape($a[0])->text; $y = Markup::escape($a[1])->text; }
+                    else { $t = self::str($v); $x = self::str($a[0]); $y = self::str($a[1]); }
+                    $r = $c === null ? str_replace($x, $y, $t) : self::replaceN($t, $x, $y, (int)$c);
+                    return $htmlish ? new Markup($r) : $r;
+                }
+                return ($c = $a[2] ?? $kw['count'] ?? null) === null ? str_replace(self::str($a[0]), self::str($a[1]), self::str($v)) : self::replaceN(self::str($v), self::str($a[0]), self::str($a[1]), (int)$c);
             case 'upper': return mb_strtoupper(self::str($v));
             case 'lower': return mb_strtolower(self::str($v));
             case 'capitalize': $s = self::str($v); return mb_strtoupper(mb_substr($s, 0, 1)) . mb_strtolower(mb_substr($s, 1));
@@ -579,7 +691,12 @@ final class Runtime
             case 'join':
                 $items = self::iterable($v, true);
                 if (isset($a[1]) || isset($kw['attribute'])) $items = array_map(fn($x) => $this->attrPath($x, (string)($a[1] ?? $kw['attribute'])), $items);
-                return implode(self::str($a[0] ?? $kw['d'] ?? ''), array_map([self::class, 'str'], $items));
+                $d = $a[0] ?? $kw['d'] ?? '';
+                if ($this->esc) {   // (as jinja2: if any item or the separator is Markup, the others are escaped and the result is Markup)
+                    $html = $d instanceof Markup || array_filter($items, fn($x) => $x instanceof Markup);
+                    if ($html) return new Markup(implode(Markup::escape($d)->text, array_map(fn($x) => Markup::escape($x)->text, $items)));
+                }
+                return implode(self::str($d), array_map([self::class, 'str'], $items));
             case 'map':
                 $items = self::iterable($v, true);
                 if (isset($kw['attribute'])) return array_map(fn($x) => ($r = $this->attrPath($x, (string)$kw['attribute'])) instanceof Undefined && isset($kw['default']) ? $kw['default'] : $r, $items);
@@ -628,7 +745,7 @@ final class Runtime
                 $cut = mb_substr($s, 0, $len - mb_strlen($end));
                 return ($killwords ? $cut : (preg_replace('/\s+\S*$/u', '', $cut) ?? $cut)) . $end;
             case 'center': return self::center(self::str($v), (int)($a[0] ?? $kw['width'] ?? 80));
-            case 'striptags': return trim(preg_replace('/\s+/u', ' ', preg_replace('/<!--.*?-->|<[^>]*>/s', '', self::str($v))));
+            case 'striptags': return html_entity_decode(trim(preg_replace('/\s+/u', ' ', preg_replace('/<!--.*?-->|<[^>]*>/s', '', self::str($v)))), ENT_QUOTES | ENT_HTML5);
             case 'urlencode': return str_replace('%7E', '~', rawurlencode(self::str($v)));
             case 'wordcount': return count(preg_split('/\s+/u', trim(self::str($v)), -1, PREG_SPLIT_NO_EMPTY));
             case 'indent':
@@ -637,7 +754,7 @@ final class Runtime
                 $lines = explode("\n", self::str($v));
                 foreach ($lines as $i => $l) if (($i > 0 || $first) && ($blank || trim($l) !== '')) $lines[$i] = $pad . $l;
                 return implode("\n", $lines);
-            case 'format': return self::percent(self::str($v), $a);
+            case 'format': return $v instanceof Markup ? self::markupBinary('%', $v, $kw ?: $a) : self::percent(self::str($v), $a);
             case 'batch':
                 $chunks = array_chunk(self::iterable($v), (int)$a[0]);
                 if (isset($a[1]) && $chunks) while (count($chunks[count($chunks) - 1]) < (int)$a[0]) $chunks[count($chunks) - 1][] = $a[1];
@@ -648,8 +765,10 @@ final class Runtime
 
     public function test(string $name, mixed $v, array $a): bool
     {
+        if ($v instanceof Markup && $name !== 'escaped') $v = $v->text;
         if (isset($this->env->tests[$name])) return (bool)($this->env->tests[$name])(self::export($v), ...self::export($a));
         return match ($name) {
+            'escaped' => $v instanceof Markup,
             'defined' => !$v instanceof Undefined,
             'undefined' => $v instanceof Undefined,
             'none' => $v === null,

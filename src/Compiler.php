@@ -12,13 +12,15 @@ final class Compiler
     /** @var list<array{vars: array<string, array{0: string, 1: bool}>, top: bool, inits: list<string>}> compile-time scopes: name => [php local, may be unassigned] */
     private array $scopes = [];
     private int $n = 0;
+    private bool $dyn = false;   // autoescape may be on at runtime (the environment's option, or an {% autoescape %} block): prints go through $r->out()
     private int $loops = 0;   // loops open in the PHP function being generated
     /** @var array<string, string> */
     private array $blocks = [];
 
     /** @return string PHP source of the compiled template */
-    public function generate(array $nodes): string
+    public function generate(array $nodes, bool $autoescape = false): string
     {
+        $this->dyn = $autoescape || str_contains(var_export($nodes, true), "'autoescape'");
         $this->scopes = [['vars' => [], 'top' => true, 'inits' => []]];
         $body = $this->function($nodes);
         $blocks = [];
@@ -76,6 +78,12 @@ final class Compiler
         return $v;
     }
 
+    private function bound(string $name): bool
+    {
+        foreach ($this->scopes as $sc) if (isset($sc['vars'][$name])) return true;
+        return false;
+    }
+
     private function read(string $name, ?int $from = null): string
     {
         for ($i = $from ?? count($this->scopes) - 1; $i >= 0; $i--) {
@@ -126,12 +134,38 @@ final class Compiler
         return "$save = \$o; \$o = '';\n" . $this->body($nodes) . "$into = \$o; \$o = $save;\n";
     }
 
+    /** the code that assigns the value in $v (PHP code) to a target: a name, a namespace attribute, or a tuple of targets */
+    private function assign(array $t, string $v): string
+    {
+        if ($t[0] === 'name') return $this->store($t[1], $v);
+        if ($t[0] === 'attr') return '$r->setAttr(' . $this->read($t[1]) . ', ' . self::s($t[1]) . ', ' . self::s($t[2]) . ", $v);\n";
+        $u = $this->tmp();
+        $out = "$u = \\Charm\\Jinja\\Runtime::unpack($v, " . count($t[1]) . ");\n";
+        foreach ($t[1] as $k => $x) $out .= $this->assign($x, "{$u}[$k]");
+        return $out;
+    }
+
+    /** the names a target binds */
+    private static function names(array $t): array
+    {
+        return $t[0] === 'name' ? [$t[1]] : ($t[0] === 'attr' ? [] : array_merge(...array_map([self::class, 'names'], $t[1])));
+    }
+
+    /** under autoescape, captured output is Markup (so printing it does not escape it again) */
+    private function wrap(string $var): string
+    {
+        return $this->dyn ? "if (\$r->esc) $var = new \\Charm\\Jinja\\Markup($var);\n" : '';
+    }
+
     private function stmt(array $n): string
     {
         switch ($n[0]) {
             case 'print':
                 [$e, $t] = $this->expr($n[1]);
-                return '$o .= ' . ($t === 's' ? $e : "\\Charm\\Jinja\\Runtime::str($e)") . ";\n";
+                return '$o .= ' . ($this->dyn ? "\$r->out($e)" : ($t === 's' ? $e : "\\Charm\\Jinja\\Runtime::str($e)")) . ";\n";
+            case 'autoescape':
+                $sv = $this->tmp();
+                return "$sv = \$r->esc; \$r->esc = \\Charm\\Jinja\\Runtime::truthy(" . $this->expr($n[1])[0] . ");\ntry {\n" . $this->body($n[2]) . "} finally { \$r->esc = $sv; }\n";
             case 'group':
                 return $this->body($n[1]);
             case 'if':
@@ -144,22 +178,28 @@ final class Compiler
                 return $out . "\n";
             case 'for': return $this->loop($n);
             case 'set':
-                [, $names, $valueNode] = $n;
-                [$v] = $this->expr($valueNode);
-                if (count($names) > 1) {
-                    $t = $this->tmp();
-                    $out = "$t = \\Charm\\Jinja\\Runtime::unpack($v, " . count($names) . ");\n";
-                    foreach ($names as $k => $name) $out .= $this->store($name, "{$t}[$k]");
-                    return $out;
-                }
-                if (str_contains($names[0], '.')) {
-                    [$obj, $attr] = explode('.', $names[0], 2);
-                    return '\\Charm\\Jinja\\Runtime::setAttr(' . $this->read($obj) . ', ' . self::s($obj) . ', ' . self::s($attr) . ", $v);\n";
-                }
-                return $this->store($names[0], $v);
+                [$v] = $this->expr($n[2]);
+                return $this->assign($n[1], $v);
+            case 'with':   // the values are those outside; the names exist inside only
+                $out = '';
+                $temps = [];
+                foreach ($n[1] as [$name, $valueNode]) { $t = $this->tmp(); $temps[$name] = $t; $out .= "$t = " . $this->expr($valueNode)[0] . ";\n"; }
+                $this->push();
+                foreach ($temps as $name => $t) $this->scopes[count($this->scopes) - 1]['vars'][$name] = [$t, false];
+                $body = $this->body($n[2]);
+                $inits = $this->pop();
+                return $out . "{\n$inits$body}\n";
             case 'setblock':
                 $t = $this->tmp();
-                return $this->capture($n[2], $t) . $this->store($n[1], $t);
+                $out = $this->capture($n[3], $t) . $this->wrap($t);
+                if ($n[2] !== null) {
+                    $this->push();
+                    $this->scopes[count($this->scopes) - 1]['vars']['__filtered__'] = [$t, false];
+                    [$e] = $this->expr($n[2]);
+                    $this->pop();
+                    $out .= "$t = $e;\n";
+                }
+                return $out . $this->store($n[1], $t);
             case 'macro':
                 return $this->store($n[1], $this->macro($n[2], $n[3]));
             case 'break': case 'continue':
@@ -174,33 +214,31 @@ final class Compiler
                 foreach ($call[2] as $a) $args[] = $this->expr($a)[0];
                 foreach ($call[3] as $k => $a) $args[] = self::s($k) . ' => ' . $this->expr($a)[0];
                 $args[] = "'caller' => " . $this->macro($params, $nodes);
-                return '$o .= \\Charm\\Jinja\\Runtime::str($r->call(' . $f . ', [' . implode(', ', $args) . "], " . self::s($what) . "));\n";
+                return '$o .= ' . ($this->dyn ? '$r->out(' : '\\Charm\\Jinja\\Runtime::str(') . '$r->call(' . $f . ', [' . implode(', ', $args) . "], " . self::s($what) . "));\n";
             case 'filterblock':   // {% filter name %}body{% endfilter %}
                 [, $chain, $var, $nodes] = $n;
                 $t = $this->tmp();
-                $out = $this->capture($nodes, $t);
+                $out = $this->capture($nodes, $t) . $this->wrap($t);
                 $this->push();
                 $this->scopes[count($this->scopes) - 1]['vars'][$var] = [$t, false];
                 [$e] = $this->expr($chain);
                 $this->pop();
-                return $out . "\$o .= \\Charm\\Jinja\\Runtime::str($e);\n";
+                return $out . '$o .= ' . ($this->dyn ? "\$r->out($e)" : "\\Charm\\Jinja\\Runtime::str($e)") . ";\n";
             case 'block':
-                [, $name, $nodes] = $n;
-                $this->blocks[$name] = $this->function($nodes);
-                return '$o .= $r->renderBlock(' . self::s($name) . ");\n";
+                [, $name, $nodes, $scoped, $required] = $n;
+                $this->blocks[$name] = $required ? self::H . "\nthrow new \\Charm\\Jinja\\TemplateRuntimeError(" . self::s("Required block '$name' not found") . ");\n}" : $this->function($nodes);
+                return '$o .= $r->renderBlock(' . self::s($name) . ($scoped ? ', ' . $this->visibleLocals() : '') . ");\n";
             case 'extends':
-                return '$r->parent = $r->env->load(\\Charm\\Jinja\\Runtime::str(' . $this->expr($n[1])[0] . "));\n";
+                return '$r->extend($r->env->load(\\Charm\\Jinja\\Runtime::str(' . $this->expr($n[1])[0] . ")));\n";
             case 'include':
-                [, $nameNode, $ignore] = $n;
-                $t = $this->tmp();
-                return "$t = \$r->env->load(\\Charm\\Jinja\\Runtime::str(" . $this->expr($nameNode)[0] . '), ' . ($ignore ? 'true' : 'false') . ");\n"
-                    . "if ($t !== null) \$o .= {$t}->render(\$r->ctx(" . $this->visibleLocals() . ", \$U));\n";
+                [, $nameNode, $ignore, $ctx] = $n;
+                return '$o .= $r->include(' . $this->expr($nameNode)[0] . ', ' . ($ignore ? 'true' : 'false') . ', ' . ($ctx ? '$r->ctx(' . $this->visibleLocals() . ', $U)' : '[]') . ");\n";
             case 'import':
-                return $this->store($n[2], '$r->env->load(\\Charm\\Jinja\\Runtime::str(' . $this->expr($n[1])[0] . '))->module()');
+                return $this->store($n[2], '$r->env->load(\\Charm\\Jinja\\Runtime::str(' . $this->expr($n[1])[0] . '))->module(' . ($n[3] ? '$r->ctx(' . $this->visibleLocals() . ', $U)' : '') . ')');
             case 'from':
                 $t = $this->tmp();
-                $out = "$t = \$r->env->load(\\Charm\\Jinja\\Runtime::str(" . $this->expr($n[1])[0] . "))->module();\n";
-                foreach ($n[2] as [$what, $as]) $out .= $this->store($as, "\\Charm\\Jinja\\Runtime::imported($t, " . self::s($what) . ')');
+                $out = "$t = \$r->env->load(\\Charm\\Jinja\\Runtime::str(" . $this->expr($n[1])[0] . '))->module(' . ($n[3] ? '$r->ctx(' . $this->visibleLocals() . ', $U)' : '') . ");\n";
+                foreach ($n[2] as [$what, $as]) $out .= $this->store($as, "\$r->imported($t, " . self::s($what) . ')');
                 return $out;
         }
         throw new TemplateError('Unknown node ' . $n[0]);
@@ -225,33 +263,37 @@ final class Compiler
         $code = $this->body($nodes);
         $inits = $this->pop();
         $this->loops = $savedLoops;
-        return 'new \\Charm\\Jinja\\JCallable(function (...$args) use (' . implode(', ', $use) . "): string {\n" . self::prologue() . $inits
-            . "try {\n$pre$code} catch (\\Charm\\Jinja\\TemplateError \$e) { \$e->templateLine ??= \$ln; throw \$e; }\nreturn \$o;\n})";
+        return 'new \\Charm\\Jinja\\JCallable(function (...$args) use (' . implode(', ', $use) . ')' . ($this->dyn ? '' : ': string') . " {\n" . self::prologue() . $inits
+            . "try {\n$pre$code} catch (\\Charm\\Jinja\\TemplateError \$e) { \$e->templateLine ??= \$ln; throw \$e; }\nreturn " . ($this->dyn ? '$r->esc ? new \\Charm\\Jinja\\Markup($o) : $o' : '$o') . ";\n})";
     }
 
     private function loop(array $n): string
     {
-        [, $targets, $iterNode, $condNode, $bodyNodes, $elseNodes] = $n;
+        [, $target, $iterNode, $condNode, $bodyNodes, $elseNodes, $recursive] = $n;
         [$iter] = $this->expr($iterNode);
         $items = $this->tmp();
-        $out = "$items = \\Charm\\Jinja\\Runtime::iterable($iter, true);\n";
+        $f = '$f' . $this->n;
+        $in = '$in' . $this->n;
+        $depth = '$dp' . $this->n;
+        if ($recursive) {   // the loop's code becomes a function that loop(children) calls again
+            $use = ['$r'];
+            foreach ($this->scopes as $sc) foreach ($sc['vars'] as [$v]) $use[] = $v;
+            $savedLoops = $this->loops;
+            $this->loops = 0;
+        }
+        $out = $recursive ? "$items = $in;\n" : "$items = \\Charm\\Jinja\\Runtime::iterable($iter, true);\n";
         $this->push();
         $locals = [];
-        foreach ($targets as $t) $locals[$t] = $this->declare($t, false);
-        $bind = function (string $it) use ($targets, $locals) {
-            if (count($targets) === 1) return "{$locals[$targets[0]]} = $it;\n";
-            $u = '$u' . ++$this->n;
-            $o = "$u = \\Charm\\Jinja\\Runtime::iterable($it);\n";
-            foreach ($targets as $k => $t) $o .= "{$locals[$t]} = $u" . "[$k] ?? new (\$r->env->undefined)(" . self::s($t) . ");\n";
-            return $o;
-        };
+        foreach (self::names($target) as $name) $locals[$name] = $this->declare($name, false);
         $it = '$it' . ++$this->n;
+        $bind = $target[0] === 'name' ? "{$locals[$target[1]]} = $it;\n" : $this->assign($target, $it);
         if ($condNode !== null) {   // the loop filter: loop.* counts the items it keeps
             [$cond, $ct] = $this->expr($condNode);
             $kept = $this->tmp();
-            $out .= "$kept = [];\nforeach ($items as $it) {\n" . $bind($it) . 'if (' . ($ct === 'b' ? $cond : "\\Charm\\Jinja\\Runtime::truthy($cond)") . ") {$kept}[] = $it;\n}\n$items = $kept;\n";
+            $out .= "$kept = [];\nforeach ($items as $it) {\n$bind" . 'if (' . ($ct === 'b' ? $cond : "\\Charm\\Jinja\\Runtime::truthy($cond)") . ") {$kept}[] = $it;\n}\n$items = $kept;\n";
         }
-        $usesLoop = str_contains(var_export([$bodyNodes, $condNode], true), "'loop'");
+        $tree = var_export([$bodyNodes, $condNode], true);
+        $usesLoop = str_contains($tree, "'loop'");
         $loopVar = '$loop' . ++$this->n;
         $k = '$k' . $this->n;
         $len = '$len' . $this->n;
@@ -268,10 +310,22 @@ final class Compiler
         }
         $else = $this->body($elseNodes);
         $setup = '';
-        if ($usesLoop) $setup = "$loopVar = new \\Charm\\Jinja\\JDict(['index0' => 0, 'index' => 1, 'revindex' => $len, 'revindex0' => $len - 1, 'first' => true, 'last' => false, 'length' => $len, 'depth' => 1, 'depth0' => 0, 'previtem' => null, 'nextitem' => null, "
-            . "'cycle' => new \\Charm\\Jinja\\JCallable(function (...\$a) use (&$k) { return \$a[$k % count(\$a)]; })]);\n$k = 0;\n";
-        return $out . "$len = count($items);\nif ($len === 0) {\n$else} else {\n$items = array_values($items);\n$setup"
-            . "foreach ($items as $k => $it) {\n$inits" . $bind($it) . $loopCode . $body . "}\n}\n";
+        if ($usesLoop) {
+            $d = $recursive ? $depth : '1';
+            $extra = '';
+            $chg = '$chg' . $this->n;
+            if (str_contains($tree, "'changed'")) $extra .= ", 'changed' => new \\Charm\\Jinja\\JCallable(function (...\$a) use (&$chg) { \$r = $chg !== \$a; $chg = \$a; return \$r; })";
+            $setup = ($extra !== '' ? "$chg = null;\n" : '') . "$loopVar = new \\Charm\\Jinja\\JDict(['index0' => 0, 'index' => 1, 'revindex' => $len, 'revindex0' => $len - 1, 'first' => true, 'last' => false, 'length' => $len, 'depth' => $d, 'depth0' => $d - 1, 'previtem' => null, 'nextitem' => null, "
+                . "'cycle' => new \\Charm\\Jinja\\JCallable(function (...\$a) use (&$k) { return \$a[$k % count(\$a)]; })$extra]);\n$k = 0;\n";
+            if ($recursive) $setup .= "{$loopVar}->call = function (\$x) use (\$r, &$f, $depth) { \$res = $f(\\Charm\\Jinja\\Runtime::iterable(\$x, true), $depth + 1); return \$r->esc ? new \\Charm\\Jinja\\Markup(\$res) : \$res; };\n";
+        }
+        $out .= "$len = count($items);\nif ($len === 0) {\n$else} else {\n$items = array_values($items);\n$setup"
+            . "foreach ($items as $k => $it) {\n$inits$bind$loopCode$body}\n}\n";
+        if (!$recursive) return $out;
+        $this->loops = $savedLoops;
+        return "$f = null;\n$f = function (array $in, int $depth) use (" . implode(', ', $use) . ", &$f): string {\n" . self::prologue()
+            . "try {\n$out} catch (\\Charm\\Jinja\\TemplateError \$e) { \$e->templateLine ??= \$ln; throw \$e; }\nreturn \$o;\n};\n"
+            . "\$o .= $f(\\Charm\\Jinja\\Runtime::iterable($iter, true), 1);\n";
     }
 
     // --- expressions: [php code, type] with type b (bool) s (string) or ? (any)
@@ -282,7 +336,7 @@ final class Compiler
         switch ($e[0]) {
             case 'lit': return [is_string($e[1]) ? self::s($e[1]) : ($e[1] === null ? 'null' : (is_float($e[1]) && !is_finite($e[1]) ? ($e[1] > 0 ? 'INF' : '-INF') : var_export($e[1], true))), is_string($e[1]) ? 's' : (is_bool($e[1]) ? 'b' : '?')];
             case 'undef': return ['new \\Charm\\Jinja\\Undefined(' . self::s($e[1]) . ')', '?'];
-            case 'var': return [$this->read($e[1]), '?'];
+            case 'var': return [$e[1] === 'self' && !$this->bound('self') ? '$r->self()' : $this->read($e[1]), '?'];
             case 'list': return ['[' . implode(', ', array_map(fn($x) => $this->expr($x)[0], $e[1])) . ']', '?'];
             case 'dict':
                 $p = [];
@@ -311,6 +365,7 @@ final class Compiler
             case 'bin':
                 [$a, $at] = $this->expr($e[2]);
                 [$b, $bt] = $this->expr($e[3]);
+                if ($e[1] === '~' && $this->dyn) return ['$r->cat(' . $a . ', ' . $b . ')', '?'];
                 if ($e[1] === '~') return [($at === 's' ? $a : $R . "str($a)") . ' . ' . ($bt === 's' ? $b : $R . "str($b)"), 's'];
                 return [$R . 'binary(' . self::s($e[1]) . ", $a, $b)", '?'];
             case 'attr': return ['$r->attr(' . $this->expr($e[1])[0] . ', ' . self::s($e[2]) . ')', '?'];

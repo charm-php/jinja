@@ -21,13 +21,19 @@ final class Template
     {
         $r = new Runtime($this->env);
         $r->start($context);
+        foreach ($this->blocks as $name => $block) $r->blocks[$name][] = $block;
         return $this->run($r);
+    }
+
+    /** @internal */
+    public function blocks(): array
+    {
+        return $this->blocks;
     }
 
     /** @internal renders in a runtime: a template that extends another renders the parent, where it places the blocks of this one */
     public function run(Runtime $r): string
     {
-        foreach ($this->blocks as $name => $block) $r->blocks[$name][] = $block;
         $out = ($this->body)($r);
         if ($r->parent === null) return $out;
         $parent = $r->parent;
@@ -35,11 +41,12 @@ final class Template
         return $parent->run($r);
     }
 
-    /** @internal what {% import %} gives: the macros and variables the template sets at its top level (without the context) */
-    public function module(): JDict
+    /** @internal what {% import %} gives: the macros and variables the template sets at its top level; $context: those it sees (import ... with context) */
+    public function module(?array $context = null): JDict
     {
         $r = new Runtime($this->env);
-        $r->start([]);
+        $r->start($context ?? []);
+        foreach ($this->blocks as $name => $block) $r->blocks[$name][] = $block;
         $before = $r->c;
         $this->run($r);
         return new JDict(array_filter(array_diff_key($r->c, $before), fn($k) => !str_starts_with((string)$k, '_'), ARRAY_FILTER_USE_KEY));
