@@ -85,7 +85,7 @@ final class Compiler
                 return $maybe ? "($v === \$U ? " . $this->read($name, $i - 1) . " : $v)" : $v;
             }
         }
-        return '(' . '$c[' . self::s($name) . "] ?? \\Charm\\Jinja\\Runtime::miss(\$c, " . self::s($name) . '))';
+        return '(' . '$c[' . self::s($name) . "] ?? \$r->miss(\$c, " . self::s($name) . '))';
     }
 
     /** the code that stores a value in a name */
@@ -216,7 +216,7 @@ final class Compiler
         $this->push();
         $pre = $params ? "\$pos = array_values(array_filter(\$args, 'is_int', ARRAY_FILTER_USE_KEY));\n" : '';
         foreach ($params as $k => [$name, $default]) {   // (a default may use the parameters before it)
-            $d = $default === null ? 'new \\Charm\\Jinja\\JUndefined(' . self::s($name) . ')' : $this->expr($default)[0];
+            $d = $default === null ? 'new ($r->env->undefined)(' . self::s($name) . ')' : $this->expr($default)[0];
             $v = $this->declare($name, false);
             $pre .= "$v = array_key_exists($k, \$pos) ? \$pos[$k] : (array_key_exists(" . self::s($name) . ", \$args) ? \$args[" . self::s($name) . "] : $d);\n";
         }
@@ -242,7 +242,7 @@ final class Compiler
             if (count($targets) === 1) return "{$locals[$targets[0]]} = $it;\n";
             $u = '$u' . ++$this->n;
             $o = "$u = \\Charm\\Jinja\\Runtime::iterable($it);\n";
-            foreach ($targets as $k => $t) $o .= "{$locals[$t]} = $u" . "[$k] ?? new \\Charm\\Jinja\\JUndefined(" . self::s($t) . ");\n";
+            foreach ($targets as $k => $t) $o .= "{$locals[$t]} = $u" . "[$k] ?? new (\$r->env->undefined)(" . self::s($t) . ");\n";
             return $o;
         };
         $it = '$it' . ++$this->n;
@@ -264,7 +264,7 @@ final class Compiler
         if ($usesLoop) {
             $l = $loopVar . '->items';
             $loopCode = "{$l}['index0'] = $k; {$l}['index'] = $k + 1; {$l}['revindex'] = $len - $k; {$l}['revindex0'] = $len - $k - 1; {$l}['first'] = $k === 0; {$l}['last'] = $k === $len - 1;\n"
-                . "{$l}['previtem'] = $k > 0 ? {$items}[$k - 1] : new \\Charm\\Jinja\\JUndefined('previtem'); {$l}['nextitem'] = $k < $len - 1 ? {$items}[$k + 1] : new \\Charm\\Jinja\\JUndefined('nextitem');\n{$locals['loop']} = $loopVar;\n";
+                . "{$l}['previtem'] = $k > 0 ? {$items}[$k - 1] : new (\$r->env->undefined)('previtem'); {$l}['nextitem'] = $k < $len - 1 ? {$items}[$k + 1] : new (\$r->env->undefined)('nextitem');\n{$locals['loop']} = $loopVar;\n";
         }
         $else = $this->body($elseNodes);
         $setup = '';
@@ -281,7 +281,7 @@ final class Compiler
         $R = '\\Charm\\Jinja\\Runtime::';
         switch ($e[0]) {
             case 'lit': return [is_string($e[1]) ? self::s($e[1]) : ($e[1] === null ? 'null' : (is_float($e[1]) && !is_finite($e[1]) ? ($e[1] > 0 ? 'INF' : '-INF') : var_export($e[1], true))), is_string($e[1]) ? 's' : (is_bool($e[1]) ? 'b' : '?')];
-            case 'undef': return ['new \\Charm\\Jinja\\JUndefined(' . self::s($e[1]) . ')', '?'];
+            case 'undef': return ['new \\Charm\\Jinja\\Undefined(' . self::s($e[1]) . ')', '?'];
             case 'var': return [$this->read($e[1]), '?'];
             case 'list': return ['[' . implode(', ', array_map(fn($x) => $this->expr($x)[0], $e[1])) . ']', '?'];
             case 'dict':

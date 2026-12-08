@@ -1,7 +1,7 @@
 <?php
 namespace Charm\Jinja\Tests;
 
-use Charm\Jinja\{ArrayLoader, Environment, JDict, SecurityError, TemplateError, TemplateNotFound, TemplateRuntimeError, TemplateSyntaxError, UndefinedError};
+use Charm\Jinja\{ChainableUndefined, DebugUndefined, StrictUndefined, Undefined, ArrayLoader, Environment, JDict, SecurityError, TemplateError, TemplateNotFound, TemplateRuntimeError, TemplateSyntaxError, UndefinedError};
 
 /**
  * Replays tests/data/jinja2-suite.json: every template render that jinja2 3.1.6's own test suite makes, recorded by
@@ -63,6 +63,21 @@ final class Jinja2Suite
                 case 'trim_blocks': $args['trimBlocks'] = $v; break;
                 case 'lstrip_blocks': $args['lstripBlocks'] = $v; break;
                 case 'sandbox': case 'optimized': case 'globals': break;
+                case 'autoescape': $args['autoescape'] = $v === true ? true : throw new \RuntimeException('unsupported environment option: callable autoescape'); break;
+                case 'keep_trailing_newline': $args['keepTrailingNewline'] = $v; break;
+                case 'newline_sequence': $args['newlineSequence'] = $v; break;
+                case 'line_statement_prefix': $args['lineStatementPrefix'] = $v; break;
+                case 'line_comment_prefix': $args['lineCommentPrefix'] = $v; break;
+                case 'block_start_string': $args['blockStart'] = $v; break;
+                case 'block_end_string': $args['blockEnd'] = $v; break;
+                case 'variable_start_string': $args['variableStart'] = $v; break;
+                case 'variable_end_string': $args['variableEnd'] = $v; break;
+                case 'comment_start_string': $args['commentStart'] = $v; break;
+                case 'comment_end_string': $args['commentEnd'] = $v; break;
+                case 'undefined':
+                    $args['undefined'] = ['Undefined' => Undefined::class, 'LoggingUndefined' => Undefined::class, 'StrictUndefined' => StrictUndefined::class,
+                        'ChainableUndefined' => ChainableUndefined::class, 'DebugUndefined' => DebugUndefined::class][$v] ?? $unsupported[] = "undefined $v";
+                    break;
                 case 'extensions': foreach ($v as $e) if (!in_array($e, $known, true)) $unsupported[] = "extension $e"; break;
                 default: $unsupported[] = $k;
             }

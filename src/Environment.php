@@ -35,7 +35,25 @@ final class Environment
         public readonly bool $autoReload = true,
         public readonly bool $strictReload = false,
         private readonly ?\Psr\Log\LoggerInterface $logger = null,
+        /** @var class-string<Undefined> what a name or attribute that does not exist is: Undefined, StrictUndefined, ChainableUndefined or DebugUndefined */
+        public readonly string $undefined = Undefined::class,
+        /** escape what {{ }} prints (HTML), except Markup and |safe */
+        public readonly bool $autoescape = false,
+        public readonly bool $keepTrailingNewline = false,
+        public readonly string $blockStart = '{%',
+        public readonly string $blockEnd = '%}',
+        public readonly string $variableStart = '{{',
+        public readonly string $variableEnd = '}}',
+        public readonly string $commentStart = '{#',
+        public readonly string $commentEnd = '#}',
+        /** e.g. '#': a line starting with it (after spaces) is a {% statement %} */
+        public readonly ?string $lineStatementPrefix = null,
+        /** e.g. '##': the rest of the line is a comment */
+        public readonly ?string $lineCommentPrefix = null,
+        /** what "\n" in the template text becomes */
+        public readonly string $newlineSequence = "\n",
     ) {
+        if (!is_a($undefined, Undefined::class, true)) throw new \InvalidArgumentException('undefined: must be a subclass of ' . Undefined::class);
         $this->cache = match (true) {
             $cache === false => null,
             is_object($cache) => $cache,
@@ -133,7 +151,8 @@ final class Environment
 
     private function options(): string
     {
-        return 'php1' . ($this->trimBlocks ? 't' : 'f') . ($this->lstripBlocks ? 't' : 'f');
+        return 'php2' . ($this->trimBlocks ? 't' : 'f') . ($this->lstripBlocks ? 't' : 'f') . ($this->autoescape ? 't' : 'f') . ($this->keepTrailingNewline ? 't' : 'f')
+            . md5(json_encode([$this->blockStart, $this->blockEnd, $this->variableStart, $this->variableEnd, $this->commentStart, $this->commentEnd, $this->lineStatementPrefix, $this->lineCommentPrefix, $this->newlineSequence, $this->undefined]));
     }
 
     private function compile(string $key, \Closure $source): Template
@@ -147,7 +166,7 @@ final class Environment
             $set = is_string($php) ? eval(substr($php, 5)) : null;
         }
         if (!is_array($set)) {
-            $tree = (new Parser($source(), $this->trimBlocks, $this->lstripBlocks))->parse();
+            $tree = (new Parser($source(), $this))->parse();
             $php = (new Compiler())->generate($tree);
             $this->logger?->debug('charm/jinja: compiled a template', ['key' => $key]);
             if ($cache instanceof FilesystemCache) {

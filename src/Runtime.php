@@ -15,7 +15,7 @@ final class Runtime
     /** a PHP value as a template value: arrays that are not lists (and objects) become dicts, recursively */
     public static function import(mixed $v): mixed
     {
-        if ($v instanceof JDict || $v instanceof JNamespace || $v instanceof JUndefined || $v instanceof JCallable) return $v;
+        if ($v instanceof JDict || $v instanceof JNamespace || $v instanceof Undefined || $v instanceof JCallable) return $v;
         if ($v instanceof \Closure) return new JCallable(fn(...$a) => self::import($v(...self::export($a))));
         if ($v instanceof \JsonSerializable) $v = $v->jsonSerialize();
         if (is_object($v)) $v = get_object_vars($v) ?: new JDict();
@@ -40,7 +40,7 @@ final class Runtime
     public static function export(mixed $v): mixed
     {
         if ($v instanceof JDict || $v instanceof JNamespace) return array_map([self::class, 'export'], $v->items);
-        if ($v instanceof JUndefined) return null;
+        if ($v instanceof Undefined) return null;
         if (is_array($v)) return array_map([self::class, 'export'], $v);
         return $v;
     }
@@ -62,9 +62,9 @@ final class Runtime
     }
 
     /** a name not in the context: undefined, or none if it is there as none */
-    public static function miss(array $c, string $name): mixed
+    public function miss(array $c, string $name): mixed
     {
-        return array_key_exists($name, $c) ? null : new JUndefined($name);
+        return array_key_exists($name, $c) ? null : new ($this->env->undefined)($name);
     }
 
     public static function unpack(mixed $v, int $n): array
@@ -94,7 +94,7 @@ final class Runtime
     /** a call of a template value with positional and named arguments */
     public function call(mixed $f, array $args, string $what): mixed
     {
-        if (!$f instanceof JCallable) throw $f instanceof JUndefined && $f->unsafe !== null ? new SecurityError($f->unsafe) : new UndefinedError("$what is " . ($f instanceof JUndefined ? 'undefined' : 'not callable'));
+        if (!$f instanceof JCallable) throw $f instanceof Undefined && $f->unsafe !== null ? new SecurityError($f->unsafe) : new UndefinedError("$what is " . ($f instanceof Undefined ? 'undefined' : 'not callable'));
         return ($f->fn)(...$args);
     }
 
@@ -118,7 +118,7 @@ final class Runtime
         if (is_array($v)) return $v;
         if ($v instanceof JDict) return array_map('strval', array_keys($v->items));
         if (is_string($v)) return mb_str_split($v);
-        if ($v instanceof JUndefined && $undefinedEmpty) return [];
+        if ($v instanceof Undefined && $undefinedEmpty) { $v->check(); return []; }
         if ($v === null && $undefinedEmpty) throw new TemplateError("'NoneType' object is not iterable");
         throw new TemplateError(self::typeName($v) . ' is not iterable');
     }
@@ -133,9 +133,14 @@ final class Runtime
     /** the sandbox: methods that would change a list or a dict, and dunder names, are not reachable */
     private const MUTATORS = ['append' => 1, 'clear' => 1, 'extend' => 1, 'insert' => 1, 'pop' => 1, 'remove' => 1, 'reverse' => 1, 'sort' => 1, 'popitem' => 1, 'setdefault' => 1, 'update' => 1];
 
-    private static function unsafe(mixed $o, string $name): JUndefined
+    private static function unsafe(mixed $o, string $name): Undefined
     {
-        return new JUndefined($name, "access to attribute '$name' of '" . self::typeName($o) . "' object is unsafe.");
+        return new Undefined($name, "access to attribute '$name' of '" . self::typeName($o) . "' object is unsafe.");
+    }
+
+    private function undef(string $name, mixed $of = null): Undefined
+    {
+        return new ($this->env->undefined)($name, null, $of === null ? null : self::typeName($of));
     }
 
     public function attr(mixed $o, string $name): mixed
@@ -144,31 +149,31 @@ final class Runtime
         if (isset(self::MUTATORS[$name]) && (is_array($o) || $o instanceof JDict && !array_key_exists($name, $o->items))) return self::unsafe($o, $name);
         if ($o instanceof JDict) {
             if (array_key_exists($name, $o->items)) return $o->items[$name];
-            return $this->method($o, $name) ?? new JUndefined($name);
+            return $this->method($o, $name) ?? $this->undef($name, $o);
         }
-        if ($o instanceof JUndefined) throw $o->unsafe !== null ? new SecurityError($o->unsafe) : new UndefinedError("'" . ($o->name ?: 'value') . "' is undefined (its attribute '$name')");
-        if ($o instanceof JNamespace) return array_key_exists($name, $o->items) ? $o->items[$name] : new JUndefined($name);
-        if (is_array($o) && preg_match('/^\d+$/', $name)) return $o[(int)$name] ?? new JUndefined($name);
-        return $this->method($o, $name) ?? new JUndefined($name);
+        if ($o instanceof Undefined) return $name === '_undefined_name' ? $o->name : $o->attr($name);
+        if ($o instanceof JNamespace) return array_key_exists($name, $o->items) ? $o->items[$name] : $this->undef($name, $o);
+        if (is_array($o) && preg_match('/^\d+$/', $name)) return $o[(int)$name] ?? $this->undef($name, $o);
+        return $this->method($o, $name) ?? $this->undef($name, $o);
     }
 
     public function item(mixed $o, mixed $k): mixed
     {
-        if ($o instanceof JUndefined) throw $o->unsafe !== null ? new SecurityError($o->unsafe) : new UndefinedError("'" . ($o->name ?: 'value') . "' is undefined (its item " . self::repr($k) . ')');
+        if ($o instanceof Undefined) return $o->attr(self::repr($k));
         if ($o instanceof JDict) {
             $key = is_string($k) ? $k : self::key($k);
-            return array_key_exists($key, $o->items) ? $o->items[$key] : new JUndefined(is_string($k) ? $k : '');
+            return array_key_exists($key, $o->items) ? $o->items[$key] : $this->undef(is_string($k) ? $k : '', $o);
         }
-        if ($o instanceof JNamespace) return $o->items[(string)$k] ?? new JUndefined((string)$k);
+        if ($o instanceof JNamespace) return $o->items[(string)$k] ?? $this->undef((string)$k, $o);
         if (is_array($o) || is_string($o)) {
             if (is_string($k)) return $this->attr($o, $k);
             if (!is_int($k) && !is_bool($k)) throw new TemplateError('Indices must be integers, not ' . self::typeName($k));
             $n = is_array($o) ? count($o) : mb_strlen($o);
             $i = $k < 0 ? $n + $k : (int)$k;
-            if ($i < 0 || $i >= $n) return new JUndefined('');
+            if ($i < 0 || $i >= $n) return $this->undef('', $o);
             return is_array($o) ? $o[$i] : mb_substr($o, $i, 1);
         }
-        return new JUndefined('');
+        return $this->undef('', $o);
     }
 
     /** Python's slicing of a list or string */
@@ -337,7 +342,7 @@ final class Runtime
 
     public static function truthy(mixed $v): bool
     {
-        if ($v instanceof JUndefined) return false;
+        if ($v instanceof Undefined) { $v->check(); return false; }
         if ($v instanceof JDict) return $v->items !== [];
         if ($v instanceof JNamespace || $v instanceof JCallable) return true;
         if (is_array($v)) return $v !== [];
@@ -357,7 +362,7 @@ final class Runtime
         if ($op === '+') {
             if (is_string($a) && is_string($b)) return $a . $b;
             if (is_array($a) && is_array($b)) return [...$a, ...$b];
-            if ($a instanceof JUndefined || $b instanceof JUndefined) throw new UndefinedError('An undefined value in +');
+            if ($a instanceof Undefined || $b instanceof Undefined) throw new UndefinedError('An undefined value in +');
             if (is_string($a) || is_string($b)) throw new TemplateError('can only concatenate str (not "' . self::typeName(is_string($a) ? $b : $a) . '") to str');
         }
         if ($op === '*' && (is_string($a) || is_array($a)) && is_int($b)) return is_string($a) ? str_repeat($a, max(0, $b)) : array_merge(...array_fill(0, max(0, $b), $a) ?: [[]]);
@@ -382,7 +387,7 @@ final class Runtime
     public static function eq(mixed $a, mixed $b): bool
     {
         if (is_string($a) && is_string($b)) return $a === $b;
-        if ($a instanceof JUndefined || $b instanceof JUndefined) return $a instanceof JUndefined && $b instanceof JUndefined;
+        if ($a instanceof Undefined || $b instanceof Undefined) return $a instanceof Undefined && $b instanceof Undefined;
         $na = is_int($a) || is_float($a) || is_bool($a);
         $nb = is_int($b) || is_float($b) || is_bool($b);
         if ($na && $nb) return $a == $b;
@@ -418,7 +423,7 @@ final class Runtime
         if ($hay instanceof JDict) return is_string($needle) || is_int($needle) ? array_key_exists((string)$needle, $hay->items) : false;
         if ($hay instanceof JNamespace) return is_string($needle) && array_key_exists($needle, $hay->items);
         if (is_array($hay)) { foreach ($hay as $v) if (self::eq($v, $needle)) return true; return false; }
-        if ($hay instanceof JUndefined) return false;   // (jinja2's Undefined iterates as empty)
+        if ($hay instanceof Undefined) { $hay->check(); return false; }   // (jinja2's Undefined iterates as empty)
         throw new TemplateError("argument of type '" . self::typeName($hay) . "' is not iterable");
     }
 
@@ -426,7 +431,7 @@ final class Runtime
     {
         return match (true) {
             $v === null => 'NoneType', is_bool($v) => 'bool', is_int($v) => 'int', is_float($v) => 'float', is_string($v) => 'str',
-            is_array($v) => 'list', $v instanceof JDict => 'dict', $v instanceof JUndefined => 'Undefined', $v instanceof JNamespace => 'Namespace', default => 'function',
+            is_array($v) => 'list', $v instanceof JDict => 'dict', $v instanceof Undefined => 'Undefined', $v instanceof JNamespace => 'Namespace', default => 'function',
         };
     }
 
@@ -434,7 +439,7 @@ final class Runtime
     public static function str(mixed $v): string
     {
         if (is_string($v)) return $v;
-        if ($v instanceof JUndefined) return '';
+        if ($v instanceof Undefined) return $v->print();
         return self::repr($v);
     }
 
@@ -458,7 +463,7 @@ final class Runtime
             return '{' . implode(', ', $p) . '}';
         }
         if ($v instanceof JNamespace) return '<Namespace ' . substr(self::repr(new JDict($v->items)), 1, -1) . '>';
-        if ($v instanceof JUndefined) return '';
+        if ($v instanceof Undefined) return $v->print();
         return '<function>';
     }
 
@@ -491,7 +496,7 @@ final class Runtime
         [$item, $kv] = $sep ?? ($indent === null ? [', ', ': '] : [',', ': ']);
         $nl = $indent === null ? '' : "\n" . str_repeat(' ', $indent * ($level + 1));
         $end = $indent === null ? '' : "\n" . str_repeat(' ', $indent * $level);
-        if ($v instanceof JUndefined) throw new UndefinedError('Object of type Undefined is not JSON serializable');
+        if ($v instanceof Undefined) throw new UndefinedError('Object of type Undefined is not JSON serializable');
         if ($v === null) return 'null';
         if ($v === true) return 'true';
         if ($v === false) return 'false';
@@ -522,14 +527,14 @@ final class Runtime
         if (is_string($v)) return mb_strlen($v);
         if (is_array($v)) return count($v);
         if ($v instanceof JDict) return count($v->items);
-        if ($v instanceof JUndefined) return 0;
+        if ($v instanceof Undefined) { $v->check(); return 0; }
         throw new TemplateError("object of type '" . self::typeName($v) . "' has no len()");
     }
 
     /** attribute access for filters' attribute= (a.b.c, or an index) */
     public function attrPath(mixed $v, string $path): mixed
     {
-        foreach (explode('.', $path) as $p) $v = preg_match('/^\d+$/', $p) && is_array($v) ? ($v[(int)$p] ?? new JUndefined($p)) : $this->attr($v, $p);
+        foreach (explode('.', $path) as $p) $v = preg_match('/^\d+$/', $p) && is_array($v) ? ($v[(int)$p] ?? new Undefined($p)) : $this->attr($v, $p);
         return $v;
     }
 
@@ -549,9 +554,9 @@ final class Runtime
             case 'e': case 'escape': case 'forceescape': return strtr(self::str($v), ['&' => '&amp;', '<' => '&lt;', '>' => '&gt;', "'" => '&#39;', '"' => '&#34;']);
             case 'default': case 'd':
                 $bool = (bool)($a[1] ?? $kw['boolean'] ?? false);
-                return ($v instanceof JUndefined || ($bool && !self::truthy($v))) ? (array_key_exists(0, $a) ? $a[0] : (array_key_exists('default_value', $kw) ? $kw['default_value'] : '')) : $v;
+                return ($v instanceof Undefined || ($bool && !self::truthy($v))) ? (array_key_exists(0, $a) ? $a[0] : (array_key_exists('default_value', $kw) ? $kw['default_value'] : '')) : $v;
             case 'items':
-                if ($v instanceof JUndefined) return [];
+                if ($v instanceof Undefined) return [];
                 if (!$v instanceof JDict) throw new TemplateError('items: not a mapping');
                 return array_map(null, array_map('strval', array_keys($v->items)), array_values($v->items)) ?: [];
             case 'dictsort':
@@ -567,8 +572,8 @@ final class Runtime
             case 'lower': return mb_strtolower(self::str($v));
             case 'capitalize': $s = self::str($v); return mb_strtoupper(mb_substr($s, 0, 1)) . mb_strtolower(mb_substr($s, 1));
             case 'title': return mb_convert_case(self::str($v), MB_CASE_TITLE);
-            case 'first': $l = self::iterable($v); return $l ? $l[0] : new JUndefined('first');
-            case 'last': $l = self::iterable($v); return $l ? $l[count($l) - 1] : new JUndefined('last');
+            case 'first': $l = self::iterable($v); return $l ? $l[0] : new Undefined('first');
+            case 'last': $l = self::iterable($v); return $l ? $l[count($l) - 1] : new Undefined('last');
             case 'list': return self::iterable($v, true);
             case 'reverse': return is_string($v) ? implode('', array_reverse(mb_str_split($v))) : array_reverse(self::iterable($v));
             case 'join':
@@ -577,7 +582,7 @@ final class Runtime
                 return implode(self::str($a[0] ?? $kw['d'] ?? ''), array_map([self::class, 'str'], $items));
             case 'map':
                 $items = self::iterable($v, true);
-                if (isset($kw['attribute'])) return array_map(fn($x) => ($r = $this->attrPath($x, (string)$kw['attribute'])) instanceof JUndefined && isset($kw['default']) ? $kw['default'] : $r, $items);
+                if (isset($kw['attribute'])) return array_map(fn($x) => ($r = $this->attrPath($x, (string)$kw['attribute'])) instanceof Undefined && isset($kw['default']) ? $kw['default'] : $r, $items);
                 $f = array_shift($a);
                 return array_map(fn($x) => $this->filter((string)$f, $x, $a, $kw), $items);
             case 'select': case 'reject':
@@ -602,8 +607,8 @@ final class Runtime
                 $sum = $a[1] ?? $kw['start'] ?? 0;
                 foreach (self::iterable($v) as $x) $sum = self::binary('+', $sum, isset($kw['attribute']) ? $this->attrPath($x, (string)$kw['attribute']) : $x);
                 return $sum;
-            case 'min': $l = self::iterable($v); return $l ? min($l) : new JUndefined('min');
-            case 'max': $l = self::iterable($v); return $l ? max($l) : new JUndefined('max');
+            case 'min': $l = self::iterable($v); return $l ? min($l) : new Undefined('min');
+            case 'max': $l = self::iterable($v); return $l ? max($l) : new Undefined('max');
             case 'int': return is_numeric($v) ? (int)$v : (int)($a[0] ?? 0);
             case 'float': return is_numeric($v) ? (float)$v : (float)($a[0] ?? 0.0);
             case 'abs': self::num($v, 'abs'); return abs($v);
@@ -615,7 +620,7 @@ final class Runtime
                     'floor' => floor($v * 10 ** $p) / 10 ** $p,
                     default => round((float)$v, $p, PHP_ROUND_HALF_EVEN),
                 };
-            case 'attr': return $v instanceof JDict && !str_starts_with((string)$a[0], '__') ? ($this->method($v, (string)$a[0]) ?? new JUndefined((string)$a[0])) : $this->attr($v, (string)$a[0]);
+            case 'attr': return $v instanceof JDict && !str_starts_with((string)$a[0], '__') ? ($this->method($v, (string)$a[0]) ?? new Undefined((string)$a[0])) : $this->attr($v, (string)$a[0]);
             case 'truncate':
                 $s = self::str($v);
                 [$len, $killwords, $end, $leeway] = [(int)($a[0] ?? $kw['length'] ?? 255), (bool)($a[1] ?? $kw['killwords'] ?? false), (string)($a[2] ?? $kw['end'] ?? '...'), (int)($a[3] ?? $kw['leeway'] ?? 5)];
@@ -645,8 +650,8 @@ final class Runtime
     {
         if (isset($this->env->tests[$name])) return (bool)($this->env->tests[$name])(self::export($v), ...self::export($a));
         return match ($name) {
-            'defined' => !$v instanceof JUndefined,
-            'undefined' => $v instanceof JUndefined,
+            'defined' => !$v instanceof Undefined,
+            'undefined' => $v instanceof Undefined,
             'none' => $v === null,
             'string' => is_string($v),
             'number' => is_int($v) || is_float($v) || is_bool($v),

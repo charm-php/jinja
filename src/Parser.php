@@ -8,7 +8,23 @@ final class Parser
     private int $at = 0;
     private int $line = 1;      // the line of the token being parsed, for errors
 
-    public function __construct(private readonly string $src, private readonly bool $trimBlocks = false, private readonly bool $lstripBlocks = false) {}
+    private readonly bool $trimBlocks;
+    private readonly bool $lstripBlocks;
+    private readonly string $re;   // the next marker: a tag or comment start, or a line statement or line comment
+
+    public function __construct(private readonly string $src, private readonly Environment $env)
+    {
+        $this->trimBlocks = $env->trimBlocks;
+        $this->lstripBlocks = $env->lstripBlocks;
+        $q = fn(string $d) => preg_quote($d, '~');
+        $starts = [['v', $env->variableStart], ['b', $env->blockStart], ['c', $env->commentStart]];
+        usort($starts, fn($x, $y) => strlen($y[1]) <=> strlen($x[1]));
+        $alt = [];
+        if ($env->lineStatementPrefix !== null) $alt[] = '(?<ls>^[ \t]*' . $q($env->lineStatementPrefix) . ')';
+        if ($env->lineCommentPrefix !== null) $alt[] = '(?<lc>(?:^|(?<=\S))[ \t]*' . $q($env->lineCommentPrefix) . ')';
+        foreach ($starts as [$k, $d]) $alt[] = "(?<$k>" . $q($d) . ')';
+        $this->re = '~' . implode('|', $alt) . '~m';
+    }
 
     public function parse(): array
     {
@@ -26,63 +42,79 @@ final class Parser
     /** the template cut into text and tags, with jinja2's whitespace rules (trim_blocks, lstrip_blocks, - and +) applied */
     private function lex(): void
     {
-        $s = str_replace(["\r\n", "\r"], "\n", $this->src);   // (as jinja2: newlines are \n, and the one after the last tag or text is dropped)
-        if (str_ends_with($s, "\n")) $s = substr($s, 0, -1);
+        $env = $this->env;
+        $s = str_replace(["\r\n", "\r"], "\n", $this->src);   // (as jinja2: newlines are \n; the one after the last tag or text is dropped unless keep_trailing_newline)
+        if (!$env->keepTrailingNewline && str_ends_with($s, "\n")) $s = substr($s, 0, -1);
         $n = strlen($s);
         $i = 0;
-        $raw = [];   // [type, value, stripLeft ('-', '+', ''), stripRight]
+        $raw = [];   // [type, value, stripLeft ('-', '+', ''), stripRight, offset]
+        $ends = ['v' => $env->variableEnd, 'b' => $env->blockEnd, 'c' => $env->commentEnd];
+        $rawRe = '~' . preg_quote($env->blockStart, '~') . '([-+]?)\s*endraw\s*([-+]?)' . preg_quote($env->blockEnd, '~') . '~A';
         while ($i < $n) {
-            $j = $i;
-            $found = false;
-            while (($j = strpos($s, '{', $j)) !== false && $j + 1 < $n) {
-                $c = $s[$j + 1];
-                if ($c === '{' || $c === '%' || $c === '#') { $found = true; break; }
-                $j++;
-            }
-            if (!$found) { $raw[] = ['text', substr($s, $i), '', '', $i]; break; }
+            if (!preg_match($this->re, $s, $m, PREG_OFFSET_CAPTURE, $i)) { $raw[] = ['text', substr($s, $i), '', '', $i]; break; }
+            $kind = null;
+            foreach (['ls', 'lc', 'v', 'b', 'c'] as $k) if (isset($m[$k]) && $m[$k][1] >= 0 && $m[$k][0] !== '') { $kind = $k; break; }
+            $j = $m[0][1];
             if ($j > $i) $raw[] = ['text', substr($s, $i, $j - $i), '', '', $i];
-            $kind = $s[$j + 1];
-            $close = $kind === '{' ? '}}' : ($kind === '%' ? '%}' : '#}');
-            $k = $j + 2;
-            $left = ($k < $n && ($s[$k] === '-' || $s[$k] === '+')) ? $s[$k++] : '';
-            if ($kind === '#') {
-                $e = strpos($s, '#}', $k);
-                if ($e === false) throw new TemplateSyntaxError('Unclosed comment');
-                $right = $s[$e - 1] === '-' ? '-' : '';
-                $raw[] = ['comment', '', $left, $right, $j];
-                $i = $e + 2;
+            $k = $j + strlen($m[0][0]);
+            if ($kind === 'ls' || $kind === 'lc') {
+                $e = strpos($s, "\n", $k);
+                if ($e === false) $e = $n;
+                if ($kind === 'ls') { $raw[] = ['stmt', trim(substr($s, $k, $e - $k)), '', 'N', $j]; $i = min($n, $e + 1); }
+                else { $i = $e; }
                 continue;
             }
-            // the end of the tag, outside string literals
+            $left = ($k < $n && ($s[$k] === '-' || $s[$k] === '+')) ? $s[$k++] : '';
+            $close = $ends[$kind];
+            $cl = strlen($close);
+            if ($kind === 'c') {
+                $e = strpos($s, $close, $k);
+                if ($e === false) throw new TemplateSyntaxError('Missing end of comment tag');
+                $right = $e > $k && ($s[$e - 1] === '-' || $s[$e - 1] === '+') ? $s[$e - 1] : '';
+                $raw[] = ['comment', '', $left, $right, $j];
+                $i = $e + $cl;
+                continue;
+            }
+            // the end of the tag, outside string literals and brackets
             $q = null;
-            $depth = 0;   // (braces of dict literals: {{ {'a': 1} }})
+            $depth = 0;
             for ($e = $k; $e < $n; $e++) {
                 $c = $s[$e];
                 if ($q !== null) { if ($c === '\\') $e++; elseif ($c === $q) $q = null; continue; }
                 if ($c === '"' || $c === "'") { $q = $c; continue; }
-                if ($c === '{') { $depth++; continue; }
-                if ($c === '}' && $depth > 0) { $depth--; continue; }
-                if (substr_compare($s, $close, $e, 2) === 0) break;
-                if (($c === '-' || $c === '+') && $e + 2 < $n && substr_compare($s, $close, $e + 1, 2) === 0) break;
+                if ($c === '{' || $c === '(' || $c === '[') { $depth++; continue; }
+                if ($depth > 0) { if ($c === '}' || $c === ')' || $c === ']') $depth--; continue; }
+                if (substr_compare($s, $close, $e, $cl) === 0) break;
+                if (($c === '-' || $c === '+') && substr_compare($s, $close, $e + 1, $cl) === 0) break;
             }
-            if ($e >= $n) throw new TemplateSyntaxError("Unclosed tag at byte $j");
+            if ($e >= $n) throw new TemplateSyntaxError($kind === 'v' ? 'Missing end of variable tag' : 'Missing end of block tag');
             $right = '';
             if ($s[$e] === '-' || $s[$e] === '+') { $right = $s[$e]; $inner = substr($s, $k, $e - $k); $e++; }
             else $inner = substr($s, $k, $e - $k);
-            $raw[] = [$kind === '{' ? 'var' : 'stmt', trim($inner), $left, $right, $j];
-            $i = $e + 2;
-            if ($kind === '%' && trim($inner, " \t\n\r-+") === 'raw') {   // {% raw %}...{% endraw %}: the text between is not parsed
-                if (!preg_match('/\{%[-+]?\s*endraw\s*[-+]?%\}/', $s, $m, PREG_OFFSET_CAPTURE, $i)) throw new TemplateSyntaxError('Missing {% endraw %}');
-                if ($m[0][1] > $i) $raw[] = ['text', substr($s, $i, $m[0][1] - $i), '', '', $i];
-                $i = $m[0][1];
+            $inner = trim($inner);
+            $i = $e + $cl;
+            if ($kind === 'b' && $inner === 'raw') {   // {% raw %}...{% endraw %}: the text between is not parsed (and trim_blocks does not apply to the opening tag)
+                if ($right === '+') throw new TemplateSyntaxError("Encountered unknown tag 'raw'.");
+                $raw[] = ['rawb', '', $left, $right === '-' ? '-' : 'R', $j];
+                if (!preg_match($rawRe, $s, $mm, PREG_OFFSET_CAPTURE, $i)) {
+                    $found = false;
+                    for ($p = $i; ($p = strpos($s, $env->blockStart, $p)) !== false; $p++) if (preg_match($rawRe, $s, $mm, PREG_OFFSET_CAPTURE, $p)) { $found = true; break; }
+                    if (!$found) throw new TemplateSyntaxError('Missing end of raw directive');
+                }
+                if ($mm[0][1] > $i) $raw[] = ['text', substr($s, $i, $mm[0][1] - $i), '', '', $i];
+                $raw[] = ['rawe', '', $mm[1][0], $mm[2][0], $mm[0][1]];
+                $i = $mm[0][1] + strlen($mm[0][0]);
+                continue;
             }
+            $raw[] = [$kind === 'v' ? 'var' : 'stmt', $inner, $left, $right, $j];
         }
         // whitespace: '-' strips all whitespace on that side; lstrip_blocks the spaces before a block tag or comment on its own line (not with '+');
         // trim_blocks the first newline after one
         $m = count($raw);
+        $isBlock = fn($t) => $t === 'stmt' || $t === 'comment' || $t === 'rawb' || $t === 'rawe';
         for ($t = 1; $t < $m && $this->lstripBlocks; $t++) {   // lstrip_blocks first, on the source's text (the spaces between a line's start and the tag)
             [$type, , $left] = $raw[$t] + [2 => ''];
-            if ($type === 'text' || $type === 'var' || $left !== '' || $raw[$t - 1][0] !== 'text') continue;
+            if (!$isBlock($type) || $left !== '' || $raw[$t - 1][0] !== 'text') continue;
             $p = $raw[$t - 1][1];
             $nl = strrpos($p, "\n");
             $tail = $nl === false ? $p : substr($p, $nl + 1);
@@ -95,13 +127,17 @@ final class Parser
             if ($t + 1 < $m && $raw[$t + 1][0] === 'text') {
                 $q = &$raw[$t + 1][1];
                 if ($right === '-') $q = ltrim($q, " \t\n\r\x0B\f");
-                elseif ($this->trimBlocks && $type !== 'var' && $right !== '+') {
-                    if (str_starts_with($q, "\r\n")) $q = substr($q, 2); elseif (str_starts_with($q, "\n")) $q = substr($q, 1);
+                elseif ($right === 'N' || ($this->trimBlocks && $type !== 'var' && $type !== 'rawb' && $right !== '+')) {
+                    if (str_starts_with($q, "\n")) $q = substr($q, 1);
                 }
                 unset($q);
             }
         }
-        foreach ($raw as $r) if ($r[0] !== 'comment' && !($r[0] === 'text' && $r[1] === '')) $this->toks[] = [$r[0], $r[1], 1 + substr_count($s, "\n", 0, $r[4])];
+        $nl = $env->newlineSequence;
+        foreach ($raw as $r) {
+            if ($r[0] === 'comment' || $r[0] === 'rawb' || $r[0] === 'rawe' || ($r[0] === 'text' && $r[1] === '')) continue;
+            $this->toks[] = [$r[0], $r[0] === 'text' && $nl !== "\n" ? str_replace("\n", $nl, $r[1]) : $r[1], 1 + substr_count($s, "\n", 0, $r[4])];
+        }
     }
 
     /** (a, b=1): the parameters of a macro or call block */
@@ -220,9 +256,7 @@ final class Parser
                     }
                     $out[] = ['from', (new Expr($m[1]))->whole(), $pairs];
                     break;
-                case 'raw': case 'endraw':   // (the lexer kept the text between them as it is)
-                    break;
-                case 'generation':   // (transformers' assistant mask marker: its content as it is)
+                                case 'generation':   // (transformers' assistant mask marker: its content as it is)
                     $out[] = ['group', $this->block(['endgeneration'])];
                     $this->at++;
                     break;

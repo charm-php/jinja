@@ -128,7 +128,7 @@ final class CacheTest extends TestCase
         $procs = [];
         for ($i = 0; $i < 6; $i++) $procs[] = proc_open([PHP_BINARY, '-r', $script], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes[$i]);
         $cache = new FilesystemCache($dir);
-        $key = sha1(Environment::VERSION . 'php1ff' . "\0string\0" . $src);
+        $key = sha1(Environment::VERSION . (new \ReflectionMethod(Environment::class, 'options'))->invoke(new Environment()) . "\0string\0" . $src);
         $seen = 0;
         $alive = true;
         while ($alive) {   // read while they write
