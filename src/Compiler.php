@@ -25,7 +25,7 @@ final class Compiler
     {
         $this->filters = array_flip([...Runtime::FILTERS, ...$filters]);
         $this->tests = array_flip([...Runtime::TESTS, ...$tests]);
-        $this->dyn = $autoescape || str_contains(var_export($nodes, true), "'autoescape'");
+        $this->dyn = $autoescape;
         $this->scopes = [['vars' => [], 'top' => true, 'inits' => []]];
         $body = $this->function($nodes);
         $blocks = [];

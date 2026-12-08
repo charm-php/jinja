@@ -168,8 +168,9 @@ final class Environment
             $set = is_string($php) ? eval(substr($php, 5)) : null;
         }
         if (!is_array($set)) {
-            $tree = (new Parser($source(), $this))->parse();
-            $php = (new Compiler())->generate($tree, $this->autoescape, array_keys($this->filters), array_keys($this->tests));
+            $parser = new Parser($source(), $this);
+            $tree = $parser->parse();
+            $php = (new Compiler())->generate($tree, $this->autoescape || $parser->usesAutoescape, array_keys($this->filters), array_keys($this->tests));
             $this->logger?->debug('charm/jinja: compiled a template', ['key' => $key]);
             if ($cache instanceof FilesystemCache) {
                 $before = $cache->status();

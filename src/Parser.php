@@ -10,7 +10,10 @@ final class Parser
 
     private readonly bool $trimBlocks;
     private readonly bool $lstripBlocks;
-    private readonly string $re;   // the next marker: a tag or comment start, or a line statement or line comment
+    private readonly ?string $re;   // the next marker: a tag or comment start, or a line statement or line comment (null without line statements: see $markers)
+    /** @var list<array{string, string}> the tag and comment starts, longest first */
+    private readonly array $markers;
+    private readonly string $first;   // their first characters
 
     public function __construct(private readonly string $src, private readonly Environment $env)
     {
@@ -19,13 +22,18 @@ final class Parser
         $q = fn(string $d) => preg_quote($d, '~');
         $starts = [['v', $env->variableStart], ['b', $env->blockStart], ['c', $env->commentStart]];
         usort($starts, fn($x, $y) => strlen($y[1]) <=> strlen($x[1]));
+        $this->markers = $starts;
+        $this->first = implode('', array_unique(array_map(fn($x) => $x[1][0], $starts)));
         if ($env->lineStatementPrefix !== null) $starts[] = ['ls', $env->lineStatementPrefix];
         if ($env->lineCommentPrefix !== null) $starts[] = ['lc', $env->lineCommentPrefix];
         usort($starts, fn($x, $y) => strlen($y[1]) <=> strlen($x[1]));   // (the longest first: ## is a comment where # starts a statement)
         $alt = [];
-        foreach ($starts as [$k, $d]) $alt[] = $k === 'ls' ? '(?<ls>^[ \t]*' . $q($d) . ')' : ($k === 'lc' ? '(?<lc>(?:^|(?<=\S))[ \t]*' . $q($d) . ')' : "(?<$k>" . $q($d) . ')');
-        $this->re = '~' . implode('|', $alt) . '~m';
+        foreach ($starts as [$k, $d]) $alt[] = ($k === 'ls' ? '^[ \t]*' : ($k === 'lc' ? '(?:^|(?<=\S))[ \t]*' : '')) . $q($d) . "(*MARK:$k)";
+        $this->re = $env->lineStatementPrefix !== null || $env->lineCommentPrefix !== null ? '~' . implode('|', $alt) . '~m' : null;
     }
+
+    /** true if the template has an {% autoescape %} block */
+    public bool $usesAutoescape = false;
 
     public function parse(): array
     {
@@ -52,10 +60,18 @@ final class Parser
         $ends = ['v' => $env->variableEnd, 'b' => $env->blockEnd, 'c' => $env->commentEnd];
         $rawRe = '~' . preg_quote($env->blockStart, '~') . '([-+]?)\s*endraw\s*([-+]?)' . preg_quote($env->blockEnd, '~') . '~A';
         while ($i < $n) {
-            if (!preg_match($this->re, $s, $m, PREG_OFFSET_CAPTURE, $i)) { $raw[] = ['text', substr($s, $i), '', '', $i]; break; }
-            $kind = null;
-            foreach (['ls', 'lc', 'v', 'b', 'c'] as $k) if (isset($m[$k]) && $m[$k][1] >= 0 && $m[$k][0] !== '') { $kind = $k; break; }
-            $j = $m[0][1];
+            if ($this->re === null) {   // (no line statements: look for the first character of a tag or comment start)
+                $kind = null;
+                for ($j = $i; ($j += strcspn($s, $this->first, $j)) < $n; $j++) {
+                    foreach ($this->markers as [$mk, $md]) if (substr_compare($s, $md, $j, strlen($md)) === 0) { $kind = $mk; $m = [[$md]]; break 2; }
+                }
+            } elseif (preg_match($this->re, $s, $m, PREG_OFFSET_CAPTURE, $i)) {
+                $kind = $m['MARK'];
+                $j = $m[0][1];
+            } else {
+                $kind = null;
+            }
+            if ($kind === null) { $raw[] = ['text', substr($s, $i), '', '', $i]; break; }
             if ($j > $i) $raw[] = ['text', substr($s, $i, $j - $i), '', '', $i];
             $k = $j + strlen($m[0][0]);
             if ($kind === 'ls' || $kind === 'lc') {
@@ -83,7 +99,8 @@ final class Parser
             // the end of the tag, outside string literals and brackets
             $q = null;
             $depth = 0;
-            for ($e = $k; $e < $n; $e++) {
+            $stop = '"\'\\{([)]}-+' . $close[0];
+            for ($e = $k; ($e += strcspn($s, $stop, $e)) < $n; $e++) {
                 $c = $s[$e];
                 if ($q !== null) { if ($c === '\\') $e++; elseif ($c === $q) $q = null; continue; }
                 if ($c === '"' || $c === "'") { $q = $c; continue; }
@@ -309,6 +326,7 @@ final class Parser
                     $out[] = [$kw];
                     break;
                 case 'autoescape':
+                    $this->usesAutoescape = true;
                     $expr = (new Expr($rest))->whole();
                     $body = $this->block(['endautoescape']);
                     $this->at++;

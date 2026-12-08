@@ -9,14 +9,16 @@ final class Expr
 
     public function __construct(string $src)
     {
-        $re = '/\s*(?:(?<num>0[bB](?:_?[01])+|0[oO](?:_?[0-7])+|0[xX](?:_?[0-9a-fA-F])+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][-+]?\d+(?:_\d+)*)?)|(?<str>"(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\')|(?<name>[A-Za-z_]\w*)|(?<op>\/\/|\*\*|==|!=|<=|>=|[-+*\/%~<>=()\[\]{}.,:|?!]))/As';
+        $re = '/\s*(?:(?<name>[A-Za-z_]\w*)|(?<op>\/\/|\*\*|==|!=|<=|>=|[-+*\/%~<>=()\[\]{}.,:|?!])|(?<num>0[bB](?:_?[01])+|0[oO](?:_?[0-7])+|0[xX](?:_?[0-9a-fA-F])+|\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?(?:[eE][-+]?\d+(?:_\d+)*)?)|(?<str>"(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\'))/As';
         $n = strlen($src);
         $at = 0;
         while ($at < $n) {
             if (strspn($src, " \t\n\r\x0B\f", $at) === $n - $at) break;
             if (!preg_match($re, $src, $m, 0, $at)) throw new TemplateSyntaxError('Cannot read the expression at: ' . substr($src, $at, 40));
             $at += strlen($m[0]);
-            if (($m['num'] ?? '') !== '') {
+            if (($m['name'] ?? '') !== '') $this->t[] = ['name', $m['name']];
+            elseif (($m['op'] ?? '') !== '') $this->t[] = ['op', $m['op']];
+            elseif (($m['num'] ?? '') !== '') {
                 $num = $m['num'];
                 if ((end($this->t) ?: null) === ['op', '.'] && preg_match('/^\d+/', $num, $mm) && $mm[0] !== $num) {   // (after a dot: x.0.1 is two indexes)
                     $at -= strlen($num) - strlen($mm[0]);
@@ -24,9 +26,7 @@ final class Expr
                 }
                 $this->t[] = ['num', self::number($num)];
             }
-            elseif (($m['str'] ?? '') !== '') $this->t[] = ['str', self::unquote($m['str'])];
-            elseif (($m['name'] ?? '') !== '') $this->t[] = ['name', $m['name']];
-            else $this->t[] = ['op', $m['op']];
+            else $this->t[] = ['str', self::unquote($m['str'])];
         }
     }
 

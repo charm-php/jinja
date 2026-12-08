@@ -19,25 +19,24 @@ final class Runtime
     /** a PHP value as a template value: arrays that are not lists (and objects) become dicts, recursively */
     public static function import(mixed $v): mixed
     {
-        if ($v instanceof JDict || $v instanceof JNamespace || $v instanceof Undefined || $v instanceof JCallable || $v instanceof Markup) return $v;
-        if ($v instanceof \Closure) return new JCallable(fn(...$a) => self::import($v(...self::export($a))));
-        if ($v instanceof \JsonSerializable) $v = $v->jsonSerialize();
-        if (is_object($v)) $v = get_object_vars($v) ?: new JDict();
-        if ($v instanceof JDict) return $v;
-        if (is_array($v)) {
-            if (array_is_list($v)) {
-                foreach ($v as $k => $x) {   // (a list of scalars is used as it is)
-                    if ($x === null || is_scalar($x)) continue;
-                    $y = self::import($x);
-                    if ($y !== $x) $v[$k] = $y;
-                }
-                return $v;
-            }
-            $d = [];
-            foreach ($v as $k => $x) $d[(string)$k] = $x === null || is_scalar($x) ? $x : self::import($x);
-            return new JDict($d);
+        if (!is_array($v)) {
+            if ($v === null || is_scalar($v) || $v instanceof JDict || $v instanceof JNamespace || $v instanceof Undefined || $v instanceof JCallable || $v instanceof Markup) return $v;
+            if ($v instanceof \Closure) return new JCallable(fn(...$a) => self::import($v(...self::export($a))));
+            if ($v instanceof \JsonSerializable) $v = $v->jsonSerialize();
+            if (is_object($v)) $v = get_object_vars($v) ?: new JDict();
+            if (!is_array($v)) return $v;
         }
-        return $v;
+        if (array_is_list($v)) {
+            foreach ($v as $k => $x) {   // (a list of scalars is used as it is)
+                if ($x === null || is_scalar($x)) continue;
+                $y = self::import($x);
+                if ($y !== $x) $v[$k] = $y;
+            }
+            return $v;
+        }
+        $d = [];
+        foreach ($v as $k => $x) $d[(string)$k] = $x === null || is_scalar($x) ? $x : self::import($x);
+        return new JDict($d);
     }
 
     /** a template value as a plain PHP value: dicts become associative arrays, an undefined value null */
@@ -52,7 +51,16 @@ final class Runtime
     /** the context: the render's variables, then the environment's globals, then the builtin functions */
     public function start(array $context): void
     {
-        $this->c = array_map([self::class, 'import'], $context) + $this->env->globals + [
+        $this->c = array_map([self::class, 'import'], $context) + $this->env->globals + (self::$builtins ??= self::builtins());
+    }
+
+    /** @var array<string, JCallable> */
+    private static ?array $builtins = null;
+
+    /** range(), dict(), namespace(), cycler(), joiner(), lipsum(): the globals every template has (made once) */
+    private static function builtins(): array
+    {
+        return [
             'namespace' => new JCallable(fn(mixed $d = null, ...$kw) => new JNamespace(($d instanceof JDict ? $d->items : []) + array_filter($kw, 'is_string', ARRAY_FILTER_USE_KEY))),
             'cycler' => new JCallable(function (...$items) {
                 $pos = 0;
@@ -62,7 +70,7 @@ final class Runtime
                 return $c;
             }),
             'joiner' => new JCallable(function ($sep = ', ') { $first = true; return new JCallable(function () use (&$first, $sep) { if ($first) { $first = false; return ''; } return $sep; }); }),
-            'lipsum' => new JCallable(function ($n = 5, $html = true, $min = 20, $max = 100) { $r = Text::lipsum((int)$n, (bool)$html, (int)$min, (int)$max); return $html && $this->esc ? new Markup($r) : $r; }),
+            'lipsum' => new JCallable(function ($n = 5, $html = true, $min = 20, $max = 100) { $r = Text::lipsum((int)$n, (bool)$html, (int)$min, (int)$max); return $html ? new Markup($r) : $r; }),
             'range' => new JCallable(function ($a, $b = null, $c = 1) { if ($b === null) [$a, $b] = [0, $a]; if ($c == 0) throw new TemplateError('range() arg 3 must not be zero'); if (abs(($b - $a) / $c) > 100000) throw new SecurityError('Range too big. The sandbox blocks ranges larger than MAX_RANGE (100000).'); $r = []; for ($i = $a; $c > 0 ? $i < $b : $i > $b; $i += $c) $r[] = $i; return $r; }),
             'dict' => new JCallable(fn(...$kw) => new JDict(array_filter($kw, 'is_string', ARRAY_FILTER_USE_KEY))),
         ];
@@ -176,6 +184,7 @@ final class Runtime
     {
         if (is_array($v)) return $v;
         if ($v instanceof Group) return [$v->grouper, $v->list];
+        if ($v instanceof Markup) return array_map(fn($c) => new Markup($c), mb_str_split($v->text));
         if ($v instanceof JDict) return array_map('strval', array_keys($v->items));
         if (is_string($v)) return mb_str_split($v);
         if ($v instanceof Undefined && $undefinedEmpty) { $v->check(); return []; }
@@ -191,7 +200,8 @@ final class Runtime
     }
 
     /** the sandbox: methods that would change a list or a dict, and dunder names, are not reachable */
-    private const DICT_METHODS = ['get' => 1, 'items' => 1, 'keys' => 1, 'values' => 1, 'copy' => 1];
+    /** a dict's attributes that are not its keys: 1 methods, 2 mutators (refused) */
+    private const SPECIAL = ['get' => 1, 'items' => 1, 'keys' => 1, 'values' => 1, 'copy' => 1, 'append' => 2, 'clear' => 2, 'extend' => 2, 'insert' => 2, 'pop' => 2, 'remove' => 2, 'reverse' => 2, 'sort' => 2, 'popitem' => 2, 'setdefault' => 2, 'update' => 2];
     private const MUTATORS = ['append' => 1, 'clear' => 1, 'extend' => 1, 'insert' => 1, 'pop' => 1, 'remove' => 1, 'reverse' => 1, 'sort' => 1, 'popitem' => 1, 'setdefault' => 1, 'update' => 1];
 
     private static function unsafe(mixed $o, string $name): Undefined
@@ -206,16 +216,16 @@ final class Runtime
 
     public function attr(mixed $o, string $name): mixed
     {
-        if ($o instanceof Group) return match ($name) { 'grouper', '0' => $o->grouper, 'list', '1' => $o->list, default => $this->undef($name, $o) };
-        if ($name[0] === '_' && str_starts_with($name, '__') && str_ends_with($name, '__') && !($o instanceof JDict && array_key_exists($name, $o->items))) return self::unsafe($o, $name);
-        if (isset(self::MUTATORS[$name]) && (is_array($o) || $o instanceof JDict)) return self::unsafe($o, $name);
         if ($o instanceof JDict) {   // (as in Python, a dict's methods win over its keys: d.items is the method, d['items'] the key)
-            if (isset(self::DICT_METHODS[$name])) return $this->method($o, $name);
+            if (isset(self::SPECIAL[$name])) return self::SPECIAL[$name] === 1 ? $this->method($o, $name) : self::unsafe($o, $name);
             if (array_key_exists($name, $o->items)) return $o->items[$name];
-            return $this->undef($name, $o);
+            return $name[0] === '_' && str_starts_with($name, '__') && str_ends_with($name, '__') ? self::unsafe($o, $name) : $this->undef($name, $o);
         }
+        if ($name[0] === '_' && str_starts_with($name, '__') && str_ends_with($name, '__')) return self::unsafe($o, $name);
+        if (isset(self::MUTATORS[$name]) && is_array($o)) return self::unsafe($o, $name);
         if ($o instanceof Undefined) return $name === '_undefined_name' ? $o->name : $o->attr($name);
         if ($o instanceof JNamespace) return array_key_exists($name, $o->items) ? $o->items[$name] : $this->undef($name, $o);
+        if ($o instanceof Group) return match ($name) { 'grouper', '0' => $o->grouper, 'list', '1' => $o->list, default => $this->undef($name, $o) };
         if (is_array($o) && preg_match('/^\d+$/', $name)) return $o[(int)$name] ?? $this->undef($name, $o);
         return $this->method($o, $name) ?? $this->undef($name, $o);
     }
@@ -436,6 +446,13 @@ final class Runtime
 
     public static function binary(string $op, mixed $a, mixed $b): mixed
     {
+        if ((is_int($a) || is_float($a)) && (is_int($b) || is_float($b)) && $op !== '~') return match ($op) {
+            '+' => $a + $b, '-' => $a - $b, '*' => $a * $b,
+            '/' => $a / $b,
+            '//' => is_int($a) && is_int($b) ? intdiv($a, $b) : (int)floor($a / $b),
+            '%' => is_int($a) && is_int($b) ? $a % $b : fmod($a, $b),
+            '**' => $a ** $b,
+        };
         if ($a instanceof Markup || $b instanceof Markup) return self::markupBinary($op, $a, $b);
         if ($op === '~') return self::str($a) . self::str($b);
         if ($op === '+') {
@@ -501,6 +518,7 @@ final class Runtime
 
     public static function eq(mixed $a, mixed $b): bool
     {
+        if (is_string($a) && is_string($b)) return $a === $b;
         if ($a instanceof Markup) $a = $a->text;
         if ($b instanceof Markup) $b = $b->text;
         if (is_string($a) && is_string($b)) return $a === $b;
@@ -523,10 +541,10 @@ final class Runtime
 
     public static function compare(string $op, mixed $a, mixed $b): bool
     {
-        if ($a instanceof Markup) $a = $a->text;
-        if ($b instanceof Markup) $b = $b->text;
         if ($op === '==') return self::eq($a, $b);
         if ($op === '!=') return !self::eq($a, $b);
+        if ($a instanceof Markup) $a = $a->text;
+        if ($b instanceof Markup) $b = $b->text;
         $ok = ((is_int($a) || is_float($a) || is_bool($a)) && (is_int($b) || is_float($b) || is_bool($b))) || (is_string($a) && is_string($b)) || (is_array($a) && is_array($b));
         if (!$ok) throw new TemplateError("'$op' not supported between " . self::typeName($a) . ' and ' . self::typeName($b));
         $c = is_string($a) ? strcmp($a, $b) : ($a <=> $b);
@@ -535,6 +553,7 @@ final class Runtime
 
     public static function contains(mixed $hay, mixed $needle): bool
     {
+        if (is_string($hay) && is_string($needle)) return str_contains($hay, $needle);
         if ($hay instanceof Markup) $hay = $hay->text;
         if ($needle instanceof Markup) $needle = $needle->text;
         if (is_string($hay)) {
@@ -632,6 +651,7 @@ final class Runtime
     {
         if (is_string($v)) return mb_strlen($v);
         if (is_array($v)) return count($v);
+        if ($v instanceof Markup) return mb_strlen($v->text);
         if ($v instanceof JDict) return count($v->items);
         if ($v instanceof Undefined) { $v->check(); return 0; }
         throw new TemplateError("object of type '" . self::typeName($v) . "' has no len()");
