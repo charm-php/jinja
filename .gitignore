@@ -1,0 +1,5 @@
+/vendor/
+/composer.lock
+/.phpunit.cache/
+/research/venv/
+/research/__pycache__/

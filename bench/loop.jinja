@@ -1,0 +1,8 @@
+{%- set ns = namespace(total=0, out=[]) -%}
+{%- for row in rows -%}
+  {%- if row.n is odd -%}
+    {%- set ns.total = ns.total + row.n * 2 -%}
+  {%- endif -%}
+  {{ loop.index }}:{{ row.name | upper }}:{{ row.tags | join(',') }}{% if not loop.last %};{% endif %}
+{% endfor -%}
+total={{ ns.total }}

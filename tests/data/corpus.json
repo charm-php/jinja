@@ -1,0 +1,1577 @@
+{
+ "cases": [
+  {
+   "name": "whitespace",
+   "env": "hf",
+   "template": "a\n  {% if true %}\n    b\n  {% endif %}\nc {{- ' d ' -}} e\n{%- if true %} f{% endif +%}\n  {%+ if true %}g{% endif %}\n{# c #}\nh",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "a\n    b\nc d e f\n  gh"
+  },
+  {
+   "name": "lstrip-after-trim",
+   "env": "hf",
+   "template": "{% for x in [1, 2] %}\n  {% if x %}\n  {{ x }}\n  {% endif %}\n{% endfor %}end",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "  1\n  2\nend"
+  },
+  {
+   "name": "loop",
+   "env": "hf",
+   "template": "{% for x in xs if x != 3 %}{{ loop.index0 }}{{ loop.index }}{{ loop.revindex }}{{ loop.first }}{{ loop.last }}{{ loop.length }}{{ loop.previtem }}{{ loop.nextitem }}|{% else %}none{% endfor %}{% for x in [] %}a{% else %}empty{% endfor %}",
+   "vars": {
+    "xs": [
+     1,
+     2,
+     3,
+     4
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "013TrueFalse32|122FalseFalse314|231FalseTrue32|empty"
+  },
+  {
+   "name": "loop-control",
+   "env": "hf",
+   "template": "{% for x in range(10) %}{% if x == 2 %}{% continue %}{% endif %}{% if x > 5 %}{% break %}{% endif %}{{ x }}{% endfor %}",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "01345"
+  },
+  {
+   "name": "scoping",
+   "env": "hf",
+   "template": "{% set a = 1 %}{% set ns = namespace(b=1) %}{% for x in [5] %}{% set a = x %}{% set ns.b = x %}{{ a }}{% endfor %}{{ a }}{{ ns.b }}{% if true %}{% set c = 7 %}{% endif %}{{ c }}",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "5157"
+  },
+  {
+   "name": "macro",
+   "env": "hf",
+   "template": "{% macro first(x, y='d', z=none) %}[{{ x }}{{ y }}{{ z }}{{ later(x) }}]{% endmacro %}{{ first(1) }}{{ first(2, 'e') }}{{ first(3, z=4) }}{% macro later(v) %}<{{ v }}>{% endmacro %}",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "error": "UndefinedError: 'later' is undefined"
+  },
+  {
+   "name": "macro-defined-later",
+   "env": "hf",
+   "template": "{% macro first(x) %}[{{ later(x) }}]{% endmacro %}{% macro later(v) %}<{{ v }}>{% endmacro %}{{ first(1) }}",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "[<1>]"
+  },
+  {
+   "name": "set-block",
+   "env": "hf",
+   "template": "{% set s %}A{{ 1 + 1 }}B{% endset %}{{ s | length }}{{ s }}{% set p, q = [1, 2] %}{{ q }}{{ p }}",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "3A2B21"
+  },
+  {
+   "name": "str",
+   "env": "hf",
+   "template": "{{ none }} {{ true }} {{ 1.0 }} {{ 0.1 + 0.2 }} {{ [1, 'a', none, true, 2.5] }} {{ {'k': 'v', 'n': [1]} }} {{ 'it\\'s' }} {{ [\"it's\"] }} {{ 1e-5 }} {{ 10 / 4 }} {{ 7 // 2 }} {{ -7 // 2 }} {{ 7 % 3 }} {{ 2 ** 10 }}",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "None True 1.0 0.30000000000000004 [1, 'a', None, True, 2.5] {'k': 'v', 'n': [1]} it's [\"it's\"] 1e-05 2.5 3 -4 1 1024"
+  },
+  {
+   "name": "tojson",
+   "env": "hf",
+   "template": "{{ x | tojson }}|{{ x | tojson(indent=2) }}|{{ 'é\"\\\\\\n<b>&' | tojson }}|{{ [] | tojson }}{{ {} | tojson }}|{{ 1.5 | tojson }}{{ 3 | tojson }}{{ none | tojson }}",
+   "vars": {
+    "x": {
+     "a": [
+      1,
+      2.0,
+      {
+       "b": null
+      }
+     ],
+     "c": "ü",
+     "d": true
+    },
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "{\"a\": [1, 2.0, {\"b\": null}], \"c\": \"ü\", \"d\": true}|{\n  \"a\": [\n    1,\n    2.0,\n    {\n      \"b\": null\n    }\n  ],\n  \"c\": \"ü\",\n  \"d\": true\n}|\"é\\\"\\\\\\n<b>&\"|[]{}|1.53null"
+  },
+  {
+   "name": "filters",
+   "env": "hf",
+   "template": "{{ '  x  ' | trim }}|{{ 'abc' | upper }}{{ 'ABC' | lower }}|{{ [3, 1, 2] | sort | join(',') }}|{{ [1, 2] | first }}{{ [1, 2] | last }}|{{ 'a-b' | replace('-', '+') }}|{{ xs | map(attribute='n') | list }}|{{ xs | selectattr('n', 'equalto', 2) | list | length }}|{{ xs | rejectattr('n', 'equalto', 2) | map(attribute='n') | join }}|{{ undefined_v | default('dflt') }}{{ none | default('nd') }}{{ '' | default('e', true) }}|{% for k, v in {'b': 1, 'A': 2} | dictsort %}{{ k }}{{ v }}{% endfor %}|{% for k, v in {'x': 1} | items %}{{ k }}{{ v }}{% endfor %}|{{ [1, 1, 2] | unique | list }}|{{ [1, 2, 3] | reverse | list }}{{ 'abc' | reverse }}|{{ [1, 2, 3] | sum }}{{ [4, 2] | min }}{{ [4, 2] | max }}|{{ '3' | int + 1 }}{{ '2.5' | float }}|{{ 'a b  c' | wordcount }}|{{ 'x\\ny' | indent(2) }}|{{ [1, none, 0, 2] | select | list }}{{ [1, none] | reject('none') | list }}|{{ 'hello world' | title }}{{ 'hELLO' | capitalize }}|{{ 3.14159 | round(2) }}|{{ 'ab' | list }}|{{ '%s-%s' | format(1, 'x') }}|{{ 'x' | string ~ 1 }}|{{ 'abc' | length }}{{ [1, 2] | count }}",
+   "vars": {
+    "xs": [
+     {
+      "n": 1
+     },
+     {
+      "n": 2
+     },
+     {
+      "n": 3
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "x|ABCabc|1,2,3|12|a+b|[1, 2, 3]|1|13|dfltNonee|A2b1|x1|[1, 2]|[3, 2, 1]cba|624|42.5|3|x\n  y|[1, 2][1]|Hello WorldHello|3.14|['a', 'b']|1-x|x1|32"
+  },
+  {
+   "name": "tests",
+   "env": "hf",
+   "template": "{{ x is defined }}{{ y is defined }}{{ y is undefined }}{{ none is none }}{{ 'a' is string }}{{ 1 is number }}{{ 1 is integer }}{{ 1.0 is float }}{{ true is boolean }}{{ true is true }}{{ false is false }}{{ {} is mapping }}{{ [] is mapping }}{{ [] is iterable }}{{ 'a' is iterable }}{{ [] is sequence }}{{ 3 is odd }}{{ 4 is even }}{{ 9 is divisibleby 3 }}{{ 1 is in [1] }}{{ 'a' is eq 'a' }}{{ x is not none }}",
+   "vars": {
+    "x": 1,
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "TrueFalseTrueTrueTrueTrueTrueTrueTrueTrueTrueTrueFalseTrueTrueTrueTrueTrueTrueTrueTrueTrue"
+  },
+  {
+   "name": "methods",
+   "env": "hf",
+   "template": "{{ 'a,b,,c'.split(',') }}{{ ' a  b '.split() }}{{ 'a b c'.split(' ', 1) }}|{{ 'xxhixx'.strip('x') }}{{ '  hi'.lstrip() }}{{ 'hi  '.rstrip() }}|{{ 'abc'.startswith('ab') }}{{ 'abc'.endswith(('x', 'c')) }}|{{ d.get('a') }}{{ d.get('z', 9) }}{{ d.get('z') }}|{{ d.keys() | list }}{{ d.values() | list }}|{% for k, v in d.items() %}{{ k }}={{ v }};{% endfor %}|{{ 'abcdef'[1:4] }}{{ 'abcdef'[::-1] }}{{ [1, 2, 3, 4][-2:] }}{{ [1, 2, 3, 4][::2] }}{{ 'héllo'[1] }}|{{ 'a{}b{}'.format(1, 2) }}{{ ', '.join(['x', 'y']) }}|{{ 'aXbX'.replace('X', '-', 1) }}{{ 'abc'.find('c') }}{{ 'a\\nb'.splitlines() }}",
+   "vars": {
+    "d": {
+     "a": 1,
+     "b": 2
+    },
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "['a', 'b', '', 'c']['a', 'b']['a', 'b c']|hihihi|TrueTrue|19None|['a', 'b'][1, 2]|a=1;b=2;|bcdfedcba[3, 4][1, 3]é|a1b2x, y|a-bX2['a', 'b']"
+  },
+  {
+   "name": "ops",
+   "env": "hf",
+   "template": "{{ 'a' in 'cat' }}{{ 'x' not in ['y'] }}{{ 'k' in {'k': 1} }}{{ 1 if false }}|{{ 'y' if true else 'n' }}|{{ 1 ~ 2 ~ 'x' }}{{ 'a' + 'b' }}{{ [1] + [2] }}{{ 'ab' * 2 }}|{{ not none and 1 or 2 }}{{ none or 'z' }}|{{ 1 < 2 < 3 }}{{ 'a' < 'b' }}{{ 1 == 1.0 }}{{ '1' == 1 }}{{ [1, 2] == [1, 2] }}|{{ -x }}{{ (1, 2) | length }}|{{ messages[0].role }}{{ messages[0]['content'] }}{{ messages[-1].missing is defined }}",
+   "vars": {
+    "x": 3,
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "TrueTrueTrue|y|12xab[1, 2]abab|1z|TrueTrueTrueFalseTrue|-32|userHiFalse"
+  },
+  {
+   "name": "undefined",
+   "env": "hf",
+   "template": "{{ u }}{% for i in u %}x{% endfor %}{{ u | length }}{{ 'a' in u }}{% if u %}t{% else %}f{% endif %}{{ u is none }}",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "0FalsefFalse"
+  },
+  {
+   "name": "strftime",
+   "env": "hf",
+   "template": "{{ strftime_now('%d %b %Y') }} {{ strftime_now('%Y-%m-%d %H:%M') }} {{ strftime_now('%A %B') }}",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "output": "05 Dec 2026 2026-12-05 12:00 Saturday December"
+  },
+  {
+   "name": "raise",
+   "env": "hf",
+   "template": "{% if true %}{{ raise_exception('boom') }}{% endif %}",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "error": "TemplateError: boom"
+  },
+  {
+   "name": "undefined-attribute",
+   "env": "hf",
+   "template": "{{ nothing.attr }}",
+   "vars": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Hi"
+     }
+    ]
+   },
+   "error": "UndefinedError: 'nothing' is undefined"
+  },
+  {
+   "name": "trim-lstrip-basic",
+   "env": "hf",
+   "template": "  {% set a = 1 %}\n  {{ a }}\n\t{# note #}\nx\n  {%- if a %}\ny\n  {%+ endif %}\nz",
+   "vars": {},
+   "output": "  1\nxy\n  z"
+  },
+  {
+   "name": "comment-trim",
+   "env": "hf",
+   "template": "a {#- gone -#} b\n{# c #}\nd",
+   "vars": {},
+   "output": "ab\nd"
+  },
+  {
+   "name": "raw",
+   "env": "hf",
+   "template": "{% raw %}{{ not }} {% parsed %}{% endraw %}|{%- raw -%} {{ x }} {%- endraw %}",
+   "vars": {},
+   "output": "{{ not }} {% parsed %}|{{ x }}"
+  },
+  {
+   "name": "call-block",
+   "env": "hf",
+   "template": "{% macro wrap(t) %}<{{ t }}:{{ caller() }}>{% endmacro %}{% call wrap('a') %}body {{ 1 + 1 }}{% endcall %}",
+   "vars": {},
+   "output": "<a:body 2>"
+  },
+  {
+   "name": "call-block-args",
+   "env": "hf",
+   "template": "{% macro each(xs) %}{% for x in xs %}{{ caller(x, loop.index) }}{% endfor %}{% endmacro %}{% call(v, i) each(['a', 'b']) %}[{{ i }}={{ v }}]{% endcall %}",
+   "vars": {},
+   "output": "[1=a][2=b]"
+  },
+  {
+   "name": "filter-block",
+   "env": "hf",
+   "template": "{% filter upper %}hello {{ 'w' }}{% endfilter %}|{% filter trim | title %}  a b  {% endfilter %}",
+   "vars": {},
+   "output": "HELLO W|A B"
+  },
+  {
+   "name": "namespace-accumulate",
+   "env": "hf",
+   "template": "{% set ns = namespace(n=0, s='') %}{% for m in messages %}{% set ns.n = ns.n + 1 %}{% set ns.s = ns.s ~ m.role %}{% endfor %}{{ ns.n }}{{ ns.s }}",
+   "vars": {
+    "messages": [
+     {
+      "role": "a"
+     },
+     {
+      "role": "b"
+     }
+    ]
+   },
+   "output": "2ab"
+  },
+  {
+   "name": "nested-loops",
+   "env": "hf",
+   "template": "{% for a in [1, 2] %}{% for b in 'xy' %}{{ a }}{{ b }}{{ loop.index }}{{ loop.length }}{% endfor %}{{ loop.index }}{% endfor %}",
+   "vars": {},
+   "output": "1x121y2212x122y222"
+  },
+  {
+   "name": "loop-cycle",
+   "env": "hf",
+   "template": "{% for x in range(5) %}{{ loop.cycle('a', 'b', 'c') }}{% endfor %}",
+   "vars": {},
+   "output": "abcab"
+  },
+  {
+   "name": "for-tuple-unpack",
+   "env": "hf",
+   "template": "{% for a, b in [(1, 2), (3, 4)] %}{{ a + b }}{% endfor %}{% for k, v in d | dictsort %}{{ k }}{{ v }}{% endfor %}",
+   "vars": {
+    "d": {
+     "b": 2,
+     "a": 1
+    }
+   },
+   "output": "37a1b2"
+  },
+  {
+   "name": "for-over-dict",
+   "env": "hf",
+   "template": "{% for k in d %}{{ k }}{% endfor %}{% for c in 'héy' %}{{ c }}.{% endfor %}",
+   "vars": {
+    "d": {
+     "x": 1,
+     "y": 2
+    }
+   },
+   "output": "xyh.é.y."
+  },
+  {
+   "name": "range-forms",
+   "env": "hf",
+   "template": "{{ range(3) | list }}{{ range(1, 4) | list }}{{ range(10, 0, -3) | list }}{{ range(0) | list }}",
+   "vars": {},
+   "output": "[0, 1, 2][1, 2, 3][10, 7, 4, 1][]"
+  },
+  {
+   "name": "if-elif-else",
+   "env": "hf",
+   "template": "{% for x in [1, 2, 3] %}{% if x == 1 %}one{% elif x == 2 %}two{% else %}many{% endif %}{% endfor %}",
+   "vars": {},
+   "output": "onetwomany"
+  },
+  {
+   "name": "truthiness",
+   "env": "hf",
+   "template": "{% for v in [0, 1, '', 'a', [], [0], {}, {'a': 1}, none, 0.0, 0.5, true, false] %}{{ 'T' if v else 'F' }}{% endfor %}",
+   "vars": {},
+   "output": "FTFTFTFTFFTTF"
+  },
+  {
+   "name": "str-of-values",
+   "env": "hf",
+   "template": "{{ [1.5, 2.0, 1e20, 1e16, 123456789.123, 0.0001, 1e-5, -0.0] }}{{ 1 / 3 }}{{ 2 / 2 }}{{ 2 ** -1 }}{{ 1.5e300 * 1e10 }}",
+   "vars": {},
+   "output": "[1.5, 2.0, 1e+20, 1e+16, 123456789.123, 0.0001, 1e-05, -0.0]0.33333333333333331.00.5inf"
+  },
+  {
+   "name": "str-quotes",
+   "env": "hf",
+   "template": "{{ ['a\"b', \"c'd\", 'e\\'f\"g', 'tab\\there', 'nl\\nx', 'é\\u00e9'] }}{{ {'k\"': 'v'} }}",
+   "vars": {},
+   "output": "['a\"b', \"c'd\", 'e\\'f\"g', 'tab\\there', 'nl\\nx', 'éé']{'k\"': 'v'}"
+  },
+  {
+   "name": "string-escapes",
+   "env": "hf",
+   "template": "{{ 'a\\nb\\tc\\\\d\\'e\\\"f\\u00e9\\x41' }}",
+   "vars": {},
+   "output": "a\nb\tc\\d'e\"féA"
+  },
+  {
+   "name": "int-division",
+   "env": "hf",
+   "template": "{{ 7 // 2 }}{{ -7 // 2 }}{{ 7 // -2 }}{{ 7.5 // 2 }}{{ -7 % 3 }}{{ 7 % -3 }}{{ 7.5 % 2 }}{{ -7.5 % 2 }}{{ 6 / 3 }}{{ 7 / 2 }}",
+   "vars": {},
+   "output": "3-4-43.02-21.50.52.03.5"
+  },
+  {
+   "name": "bool-arith",
+   "env": "hf",
+   "template": "{{ true + true }}{{ true * 3 }}{{ 1 == true }}{{ [true, 1] | unique | list }}",
+   "vars": {},
+   "output": "23True[True]"
+  },
+  {
+   "name": "comparison-chain",
+   "env": "hf",
+   "template": "{{ 1 < 2 < 3 }}{{ 1 < 3 < 2 }}{{ 3 > 2 > 1 }}{{ 1 == 1 != 2 }}{{ 1 < 2 <= 2 < 3 }}",
+   "vars": {},
+   "output": "TrueFalseTrueTrueTrue"
+  },
+  {
+   "name": "string-compare",
+   "env": "hf",
+   "template": "{{ 'a' < 'b' }}{{ 'B' < 'a' }}{{ 'abc' < 'abd' }}{{ [1, 2] < [1, 3] }}",
+   "vars": {},
+   "output": "TrueTrueTrueTrue"
+  },
+  {
+   "name": "and-or-values",
+   "env": "hf",
+   "template": "{{ 0 or 'x' }}{{ '' or none or 'y' }}{{ 1 and 2 }}{{ 0 and 2 }}{{ none and 1 }}{{ not 0 }}{{ not not 'a' }}",
+   "vars": {},
+   "output": "xy20NoneTrueTrue"
+  },
+  {
+   "name": "in-operator",
+   "env": "hf",
+   "template": "{{ 1 in [1, 2] }}{{ 'a' in {'a': 1} }}{{ 3 not in [1, 2] }}{{ 'ell' in 'hello' }}{{ 1 in 'abc' if false else 'skip' }}",
+   "vars": {},
+   "output": "TrueTrueTrueTrueskip"
+  },
+  {
+   "name": "ternary",
+   "env": "hf",
+   "template": "{{ 'a' if x else 'b' }}{{ ('a' if x else 'b') ~ 'c' }}{{ 1 if false else 2 if false else 3 }}{{ 'only' if false }}|",
+   "vars": {
+    "x": 0
+   },
+   "output": "bbc3|"
+  },
+  {
+   "name": "concat-vs-plus",
+   "env": "hf",
+   "template": "{{ 1 ~ 2 }}{{ 'a' ~ 1 ~ none ~ true }}{{ 1 + 2 ~ 3 }}{{ 2 * 3 ~ 4 }}",
+   "vars": {},
+   "error": "TypeError: unsupported operand type(s) for +: 'int' and 'str'"
+  },
+  {
+   "name": "precedence",
+   "env": "hf",
+   "template": "{{ -2 ** 2 }}{{ 2 ** 3 ** 2 }}{{ 1 + 2 * 3 }}{{ (1 + 2) * 3 }}{{ -x | abs }}{{ not 1 == 2 }}{{ 1 + 1 | string }}{{ 2 * 3 | string }}",
+   "vars": {
+    "x": -3
+   },
+   "error": "TypeError: unsupported operand type(s) for +: 'int' and 'str'"
+  },
+  {
+   "name": "filter-args",
+   "env": "hf",
+   "template": "{{ [3, 1, 2] | sort(reverse=true) | join('-') }}{{ 'a b' | replace(' ', '_', 1) }}{{ 'x' | default(none) }}{{ items | join(', ', attribute='n') }}",
+   "vars": {
+    "items": [
+     {
+      "n": 1
+     },
+     {
+      "n": 2
+     }
+    ]
+   },
+   "output": "3-2-1a_bx1, 2"
+  },
+  {
+   "name": "sort-forms",
+   "env": "hf",
+   "template": "{{ ['b', 'A', 'c'] | sort | join }}{{ ['b', 'A', 'c'] | sort(case_sensitive=true) | join }}{{ xs | sort(attribute='n') | map(attribute='n') | join }}{{ xs | sort(attribute='n', reverse=true) | map(attribute='n') | join }}",
+   "vars": {
+    "xs": [
+     {
+      "n": 2
+     },
+     {
+      "n": 3
+     },
+     {
+      "n": 1
+     }
+    ]
+   },
+   "output": "AbcAbc123321"
+  },
+  {
+   "name": "map-forms",
+   "env": "hf",
+   "template": "{{ ['a', 'b'] | map('upper') | join }}{{ [1, 2] | map('string') | list }}{{ xs | map(attribute='a.b') | list }}{{ xs | map(attribute='z', default='D') | list }}",
+   "vars": {
+    "xs": [
+     {
+      "a": {
+       "b": 1
+      }
+     },
+     {
+      "a": {
+       "b": 2
+      }
+     }
+    ]
+   },
+   "output": "AB['1', '2'][1, 2]['D', 'D']"
+  },
+  {
+   "name": "select-forms",
+   "env": "hf",
+   "template": "{{ range(6) | select('odd') | list }}{{ range(6) | reject('odd') | list }}{{ range(6) | select('gt', 3) | list }}{{ range(6) | select('divisibleby', 2) | list }}{{ xs | selectattr('ok') | map(attribute='n') | list }}{{ xs | rejectattr('ok') | map(attribute='n') | list }}{{ xs | selectattr('n', 'gt', 1) | list | length }}",
+   "vars": {
+    "xs": [
+     {
+      "n": 1,
+      "ok": true
+     },
+     {
+      "n": 2,
+      "ok": false
+     },
+     {
+      "n": 3,
+      "ok": true
+     }
+    ]
+   },
+   "output": "[1, 3, 5][0, 2, 4][4, 5][0, 2, 4][1, 3][2]2"
+  },
+  {
+   "name": "first-last-empty",
+   "env": "hf",
+   "template": "{{ [] | first is undefined }}{{ [] | last is undefined }}{{ 'abc' | first }}{{ 'abc' | last }}{{ [1,2,3] | first }}",
+   "vars": {},
+   "output": "TrueTrueac1"
+  },
+  {
+   "name": "sum-min-max",
+   "env": "hf",
+   "template": "{{ [1, 2.5] | sum }}{{ [] | sum }}{{ [3, 1] | min }}{{ [3, 1] | max }}{{ xs | sum(attribute='n') }}{{ [1, 2] | sum(start=10) }}",
+   "vars": {
+    "xs": [
+     {
+      "n": 1
+     },
+     {
+      "n": 2
+     }
+    ]
+   },
+   "output": "3.5013313"
+  },
+  {
+   "name": "batch-slice",
+   "env": "hf",
+   "template": "{{ [1, 2, 3, 4, 5] | batch(2) | list }}{{ [1, 2, 3] | batch(2, 'x') | list }}",
+   "vars": {},
+   "output": "[[1, 2], [3, 4], [5]][[1, 2], [3, 'x']]"
+  },
+  {
+   "name": "string-filters",
+   "env": "hf",
+   "template": "{{ 'Hello World' | upper }}{{ 'hello world' | title }}{{ 'ab cd' | capitalize }}{{ '  x ' | trim }}|{{ 'xxaxx' | trim('x') }}{{ 'a\\nb' | indent(2, first=true) }}{{ 'abcdefghij' | truncate(6) }}{{ 'abc' | center(9) }}|{{ '<b>x</b>' | striptags }}{{ 'a b&c' | urlencode }}{{ 'x' | e }}{{ '<\"\\'&>' | e }}",
+   "vars": {},
+   "output": "HELLO WORLDHello WorldAb cdx|a  a\n  babcdefghij   abc   |xa%20b%26cx&lt;&#34;&#39;&amp;&gt;"
+  },
+  {
+   "name": "indent-forms",
+   "env": "hf",
+   "template": "{{ 'a\\n\\nb\\nc' | indent(2) }}|{{ 'a\\n\\nb' | indent(2, blank=true) }}|{{ 'a\\nb' | indent('--') }}",
+   "vars": {},
+   "output": "a\n\n  b\n  c|a\n  \n  b|a\n--b"
+  },
+  {
+   "name": "truncate-forms",
+   "env": "hf",
+   "template": "{{ 'hello world foo' | truncate(11) }}|{{ 'hello world foo' | truncate(11, true) }}|{{ 'hello world foo' | truncate(11, false, '..') }}|{{ 'short' | truncate(20) }}",
+   "vars": {},
+   "output": "hello world foo|hello world foo|hello world foo|short"
+  },
+  {
+   "name": "numeric-filters",
+   "env": "hf",
+   "template": "{{ -3 | abs }}{{ 3.7 | round }}{{ 3.2 | round(method='ceil') }}{{ 3.7 | round(method='floor') }}{{ 2.5 | round }}{{ 3.5 | round }}{{ 'x' | int }}{{ 'x' | int(7) }}{{ '12abc' | int }}{{ '1.5' | float }}{{ 7 | float }}{{ 3.9 | int }}{{ 5 | string }}",
+   "vars": {},
+   "output": "34.04.03.02.04.00701.57.035"
+  },
+  {
+   "name": "list-filters",
+   "env": "hf",
+   "template": "{{ [1, 2, 3] | length }}{{ {'a': 1} | length }}{{ 'ab' | list }}{{ [[1, 2], [3]] | sum(start=[]) }}{{ [1, 2, 3] | reverse | join }}{{ ['a', 'b'] | join }}{{ [1, 2] | join(', ') }}{{ [1, [2, 3]] | join('|') }}",
+   "vars": {},
+   "output": "31['a', 'b'][1, 2, 3]321ab1, 21|[2, 3]"
+  },
+  {
+   "name": "dict-filters",
+   "env": "hf",
+   "template": "{% for k, v in d | dictsort(by='value', reverse=true) %}{{ k }}{{ v }}{% endfor %}{% for k, v in d | items %}{{ k }}{{ v }}{% endfor %}{{ d | length }}{{ d | list }}",
+   "vars": {
+    "d": {
+     "b": 2,
+     "a": 3,
+     "c": 1
+    }
+   },
+   "output": "a3b2c1b2a3c13['b', 'a', 'c']"
+  },
+  {
+   "name": "attr-filter",
+   "env": "hf",
+   "template": "{{ d | attr('a') }}{{ d | attr('zz') is undefined }}",
+   "vars": {
+    "d": {
+     "a": 5
+    }
+   },
+   "output": "True"
+  },
+  {
+   "name": "default-forms",
+   "env": "hf",
+   "template": "{{ u | default('x') }}{{ u | d('y') }}{{ 0 | default('z') }}{{ 0 | default('z', true) }}{{ '' | default('e', boolean=true) }}{{ none | default('n') }}{{ d.missing | default('m') }}{{ d.a.b.c | default('deep') }}",
+   "vars": {
+    "d": {
+     "a": {}
+    }
+   },
+   "error": "UndefinedError: 'dict object' has no attribute 'b'"
+  },
+  {
+   "name": "item-access",
+   "env": "hf",
+   "template": "{{ d['a'] }}{{ d.a }}{{ l[0] }}{{ l[-1] }}{{ l.0 }}{{ d['nope'] is defined }}{{ l[10] is defined }}{{ s[0] }}{{ s[-1] }}{{ d['a'] ~ d.b }}",
+   "vars": {
+    "d": {
+     "a": 1,
+     "b": 2
+    },
+    "l": [
+     10,
+     20,
+     30
+    ],
+    "s": "héy"
+   },
+   "output": "11103010FalseFalsehy12"
+  },
+  {
+   "name": "dict-with-int-keys",
+   "env": "hf",
+   "template": "{{ {1: 'a'}[1] }}{% for k, v in {'a': 1}.items() %}{{ k }}{{ v }}{% endfor %}",
+   "vars": {},
+   "output": "aa1"
+  },
+  {
+   "name": "slices",
+   "env": "hf",
+   "template": "{{ l[1:] }}{{ l[:2] }}{{ l[::-1] }}{{ l[-2:] }}{{ l[1:-1] }}{{ l[::2] }}{{ l[10:] }}{{ l[:-10] }}{{ s[1:3] }}{{ s[::-1] }}{{ l[-1:-4:-1] }}",
+   "vars": {
+    "l": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "s": "abcdef"
+   },
+   "output": "[2, 3, 4, 5][1, 2][5, 4, 3, 2, 1][4, 5][2, 3, 4][1, 3, 5][][]bcfedcba[5, 4, 3]"
+  },
+  {
+   "name": "str-methods",
+   "env": "hf",
+   "template": "{{ 'a-b-c'.split('-', 1) }}{{ 'a-b-c'.rsplit('-', 1) }}{{ ' x y '.split() }}{{ 'abc'.upper() }}{{ 'ABC'.lower() }}{{ 'abc'.title() }}{{ 'abc'.capitalize() }}{{ 'a,b'.replace(',', ';') }}{{ 'abcabc'.count('b') }}{{ 'abc'.find('z') }}{{ 'abc'.isdigit() }}{{ '123'.isdigit() }}{{ 'x'.join(['1', '2', '3']) }}{{ 'aXb'.lstrip('a') }}{{ 'ab'.rstrip('b') }}{{ '%s=%d' % ('k', 3) }}{{ '%s' % 'one' }}{{ '{}-{}'.format('a', 'b') }}{{ '{0}{0}{1}'.format('a', 'b') }}",
+   "vars": {},
+   "output": "['a', 'b-c']['a-b', 'c']['x', 'y']ABCabcAbcAbca;b2-1FalseTrue1x2x3Xbak=3onea-baab"
+  },
+  {
+   "name": "list-methods",
+   "env": "hf",
+   "template": "{{ [1, 2, 1].count(1) }}{{ [5, 6].index(6) }}",
+   "vars": {},
+   "output": "21"
+  },
+  {
+   "name": "dict-methods",
+   "env": "hf",
+   "template": "{{ d.get('a') }}{{ d.get('q', 'dflt') }}{{ d.keys() | list }}{{ d.values() | list }}{{ d.get('a', 1) + 1 }}",
+   "vars": {
+    "d": {
+     "a": 1
+    }
+   },
+   "output": "1dflt['a'][1]2"
+  },
+  {
+   "name": "test-forms",
+   "env": "hf",
+   "template": "{{ 3 is odd }}{{ 3 is not odd }}{{ 4 is divisibleby(2) }}{{ 'a' is in('abc') }}{{ 5 is gt 3 }}{{ 5 is ge(5) }}{{ 5 is lt 3 }}{{ 5 is le 5 }}{{ 5 is ne 4 }}{{ 5 is eq 5 }}{{ 5 is sameas 5 }}{{ 'abc' is lower }}{{ 'ABC' is upper }}{{ x is callable }}{{ range is callable }}{{ none is defined }}{{ 1.5 is number }}{{ true is number }}{{ true is integer }}{{ 'a' is sequence }}{{ {} is sequence }}{{ 5 is even }}{{ [1] is iterable }}{{ 1 is iterable }}{{ 'a' is string }}{{ none is string }}{{ 1 is not string }}",
+   "vars": {
+    "x": 1
+   },
+   "output": "TrueFalseTrueTrueTrueTrueFalseTrueTrueTrueTrueTrueTrueFalseTrueTrueTrueTrueFalseTrueTrueFalseTrueFalseTrueFalseTrue"
+  },
+  {
+   "name": "is-in-conditions",
+   "env": "hf",
+   "template": "{% if x is defined and x is not none and x > 1 %}ok{% else %}no{% endif %}{% if y is not defined or y is none %}Y{% endif %}",
+   "vars": {
+    "x": 2
+   },
+   "output": "okY"
+  },
+  {
+   "name": "undefined-usage",
+   "env": "hf",
+   "template": "{{ u }}|{{ u.x if false else 'ok' }}|{{ u is none }}|{{ u | default('d') }}|{{ u | length }}|{{ u | list }}|{{ u | join(',') }}|{% for i in u %}{% endfor %}|{{ (u or 'f') }}|{{ u == none }}|{{ u == u }}",
+   "vars": {},
+   "output": "|ok|False|d|0|[]|||f|False|True"
+  },
+  {
+   "name": "macro-scope",
+   "env": "hf",
+   "template": "{% set outer = 'O' %}{% macro m(a) %}{{ outer }}{{ a }}{% set outer = 'I' %}{{ outer }}{% endmacro %}{{ m(1) }}{{ outer }}",
+   "vars": {},
+   "output": "O1IO"
+  },
+  {
+   "name": "macro-kwargs-defaults",
+   "env": "hf",
+   "template": "{% macro m(a, b=a ~ 'b', c=2) %}{{ a }}{{ b }}{{ c }}{% endmacro %}{{ m('x') }}{{ m('x', c=3) }}{{ m(a='y') }}{{ m('x', 'B', 'C') }}",
+   "vars": {},
+   "output": "xxb2xxb3yyb2xBC"
+  },
+  {
+   "name": "macro-recursion",
+   "env": "hf",
+   "template": "{% macro fact(n) %}{% if n <= 1 %}1{% else %}{{ n * fact(n - 1)|int }}{% endif %}{% endmacro %}{{ fact(5) }}",
+   "vars": {},
+   "output": "120"
+  },
+  {
+   "name": "macro-output-whitespace",
+   "env": "hf",
+   "template": "{% macro m(x) -%}\n  [{{ x }}]\n{%- endmacro %}\n{{ m(1) }}\n{{ m(2) }}\n",
+   "vars": {},
+   "output": "[1]\n[2]"
+  },
+  {
+   "name": "macro-as-value",
+   "env": "hf",
+   "template": "{% macro m() %}M{% endmacro %}{{ m is callable }}{{ m() ~ m() }}{% set f = m %}{{ f() }}",
+   "vars": {},
+   "output": "TrueMMM"
+  },
+  {
+   "name": "set-forms",
+   "env": "hf",
+   "template": "{% set a, b = 1, 2 %}{{ a }}{{ b }}{% set l = [1, 2] %}{% set c, d = l %}{{ c }}{{ d }}{% set x = y = 1 if false else 3 %}",
+   "vars": {},
+   "error": "TemplateSyntaxError: expected token 'end of statement block', got '='"
+  },
+  {
+   "name": "set-in-loop-scope",
+   "env": "hf",
+   "template": "{% set x = 1 %}{% for i in [1] %}{% set x = 2 %}{{ x }}{% endfor %}{{ x }}{% for i in [1] %}{% set z = 5 %}{% endfor %}{{ z is defined }}",
+   "vars": {},
+   "output": "21False"
+  },
+  {
+   "name": "loop-var-scope",
+   "env": "hf",
+   "template": "{% for i in [1, 2] %}{% endfor %}{{ i is defined }}{{ loop is defined }}",
+   "vars": {},
+   "output": "FalseFalse"
+  },
+  {
+   "name": "loop-else-filter",
+   "env": "hf",
+   "template": "{% for x in [1, 2] if x > 5 %}a{% else %}none{% endfor %}{% for x in [1, 2, 3] if x != 2 %}{{ loop.index }}/{{ loop.length }}{% endfor %}",
+   "vars": {},
+   "output": "none1/22/2"
+  },
+  {
+   "name": "loop-prev-next",
+   "env": "hf",
+   "template": "{% for x in [1, 2, 3] %}{{ loop.previtem is defined }}{{ loop.nextitem | default('-') }}{{ loop.revindex0 }}{% endfor %}",
+   "vars": {},
+   "output": "False22True31True-0"
+  },
+  {
+   "name": "break-continue-nested",
+   "env": "hf",
+   "template": "{% for a in [1, 2, 3] %}{% for b in [1, 2, 3] %}{% if b == 2 %}{% continue %}{% endif %}{% if a == 2 %}{% break %}{% endif %}{{ a }}{{ b }},{% endfor %}{% endfor %}",
+   "vars": {},
+   "output": "11,13,31,33,"
+  },
+  {
+   "name": "do-statement",
+   "env": "hf",
+   "template": "{% set l = [1] %}{% do l.append(2) %}{{ l }}",
+   "vars": {},
+   "error": "SecurityError: access to attribute 'append' of 'list' object is unsafe."
+  },
+  {
+   "name": "generation-tag",
+   "env": "hf",
+   "template": "a{% generation %}b{{ 1 }}{% endgeneration %}c",
+   "vars": {},
+   "output": "ab1c"
+  },
+  {
+   "name": "dict-literal-nested",
+   "env": "hf",
+   "template": "{{ {'a': {'b': [1, {'c': none}]}} }}{{ {'a': 1}.a }}{{ [{'x': 1}][0].x }}",
+   "vars": {},
+   "output": "{'a': {'b': [1, {'c': None}]}}11"
+  },
+  {
+   "name": "tuple-literals",
+   "env": "hf",
+   "template": "{{ (1,) | length }}{{ (1, 2)[1] }}{{ () | length }}",
+   "vars": {},
+   "output": "120"
+  },
+  {
+   "name": "adjacent-strings",
+   "env": "hf",
+   "template": "{{ 'a' 'b' }}",
+   "vars": {},
+   "output": "ab"
+  },
+  {
+   "name": "trailing-commas",
+   "env": "hf",
+   "template": "{{ [1, 2,] }}{{ {'a': 1,} }}{{ [1, 2,] | length }}",
+   "vars": {},
+   "output": "[1, 2]{'a': 1}2"
+  },
+  {
+   "name": "number-literals",
+   "env": "hf",
+   "template": "{{ 1_000 if false else 1 }}{{ .5 if false else 1 }}{{ 1e3 }}{{ 0x10 if false else 2 }}{{ 3.0 }}{{ 3. }}",
+   "vars": {},
+   "error": "TemplateSyntaxError: unexpected '.'"
+  },
+  {
+   "name": "whitespace-text-preservation",
+   "env": "hf",
+   "template": "a  \n\n  b\t\n{{ 'x' }}  \n  {{ 'y' }}\n\n",
+   "vars": {},
+   "output": "a  \n\n  b\t\nx  \n  y\n"
+  },
+  {
+   "name": "crlf",
+   "env": "hf",
+   "template": "a\r\n{% if true %}\r\nb\r\n{% endif %}\r\nc",
+   "vars": {},
+   "output": "a\nb\nc"
+  },
+  {
+   "name": "block-then-text-same-line",
+   "env": "hf",
+   "template": "{% if true %}  x  {% endif %}  y\n{% if true %}\n  z\n{% endif %}",
+   "vars": {},
+   "output": "  x    y\n  z\n"
+  },
+  {
+   "name": "trim-minus-both",
+   "env": "hf",
+   "template": "a  {%- if true -%}  b  {%- endif -%}  c",
+   "vars": {},
+   "output": "abc"
+  },
+  {
+   "name": "plus-modifiers",
+   "env": "hf",
+   "template": "a\n  {%+ if true +%}\nb\n{%+ endif +%}\nc",
+   "vars": {},
+   "output": "a\n  \nb\n\nc"
+  },
+  {
+   "name": "var-tag-dash",
+   "env": "hf",
+   "template": "x   {{- 1 -}}   y\n{{ 2 -}}\n z",
+   "vars": {},
+   "output": "x1y\n2z"
+  },
+  {
+   "name": "literal-braces",
+   "env": "hf",
+   "template": "{ {{ '{' }} } {{ '{{' }} {% if true %}{ {% endif %}",
+   "vars": {},
+   "output": "{ { } {{ { "
+  },
+  {
+   "name": "tojson-forms",
+   "env": "hf",
+   "template": "{{ d | tojson }}|{{ d | tojson(indent=2) }}|{{ d | tojson(indent=1) }}|{{ 'é\\u2028\"\\\\<>&\\'' | tojson }}|{{ [1.0, 2.5, true, none] | tojson }}|{{ [] | tojson }}{{ {} | tojson(indent=2) }}{{ [[]] | tojson(indent=2) }}|{{ '\\x01\\x7f' | tojson }}|{{ d | tojson(sort_keys=true) }}",
+   "vars": {
+    "d": {
+     "b": [
+      1,
+      {
+       "z": 1,
+       "a": 2
+      }
+     ],
+     "a": "ü",
+     "c": {}
+    }
+   },
+   "output": "{\"b\": [1, {\"z\": 1, \"a\": 2}], \"a\": \"ü\", \"c\": {}}|{\n  \"b\": [\n    1,\n    {\n      \"z\": 1,\n      \"a\": 2\n    }\n  ],\n  \"a\": \"ü\",\n  \"c\": {}\n}|{\n \"b\": [\n  1,\n  {\n   \"z\": 1,\n   \"a\": 2\n  }\n ],\n \"a\": \"ü\",\n \"c\": {}\n}|\"é \\\"\\\\<>&'\"|[1.0, 2.5, true, null]|[]{}[\n  []\n]|\"\\u0001\"|{\"a\": \"ü\", \"b\": [1, {\"a\": 2, \"z\": 1}], \"c\": {}}"
+  },
+  {
+   "name": "tojson-nonbmp",
+   "env": "hf",
+   "template": "{{ '😀 ok' | tojson }}",
+   "vars": {},
+   "output": "\"😀 ok\""
+  },
+  {
+   "name": "error-raise",
+   "env": "hf",
+   "template": "a{{ raise_exception('custom: ' ~ 1) }}",
+   "vars": {},
+   "error": "TemplateError: custom: 1"
+  },
+  {
+   "name": "error-undefined-attr",
+   "env": "hf",
+   "template": "{{ a.b.c }}",
+   "vars": {
+    "a": {}
+   },
+   "error": "UndefinedError: 'dict object' has no attribute 'b'"
+  },
+  {
+   "name": "error-none-attr",
+   "env": "hf",
+   "template": "{{ a.b }}",
+   "vars": {
+    "a": null
+   },
+   "output": ""
+  },
+  {
+   "name": "error-bad-filter-input",
+   "env": "hf",
+   "template": "{{ 1 | upper | foo }}",
+   "vars": {},
+   "error": "TemplateAssertionError: No filter named 'foo'."
+  },
+  {
+   "name": "error-unknown-test",
+   "env": "hf",
+   "template": "{{ 1 is foo }}",
+   "vars": {},
+   "error": "TemplateAssertionError: No test named 'foo'."
+  },
+  {
+   "name": "error-div-zero",
+   "env": "hf",
+   "template": "{{ 1 / 0 }}",
+   "vars": {},
+   "error": "ZeroDivisionError: division by zero"
+  },
+  {
+   "name": "error-str-plus-int",
+   "env": "hf",
+   "template": "{{ 'a' + 1 }}",
+   "vars": {},
+   "error": "TypeError: can only concatenate str (not \"int\") to str"
+  },
+  {
+   "name": "error-int-compare-str",
+   "env": "hf",
+   "template": "{{ 1 < 'a' }}",
+   "vars": {},
+   "error": "TypeError: '<' not supported between instances of 'int' and 'str'"
+  },
+  {
+   "name": "error-iterate-int",
+   "env": "hf",
+   "template": "{% for x in 5 %}{% endfor %}",
+   "vars": {},
+   "error": "TypeError: 'int' object is not iterable"
+  },
+  {
+   "name": "error-iterate-none",
+   "env": "hf",
+   "template": "{% for x in none %}{% endfor %}",
+   "vars": {},
+   "error": "TypeError: 'NoneType' object is not iterable"
+  },
+  {
+   "name": "error-call-undefined",
+   "env": "hf",
+   "template": "{{ nope() }}",
+   "vars": {},
+   "error": "UndefinedError: 'nope' is undefined"
+  },
+  {
+   "name": "error-call-nonfunction",
+   "env": "hf",
+   "template": "{{ x() }}",
+   "vars": {
+    "x": 1
+   },
+   "error": "TypeError: 'int' object is not callable"
+  },
+  {
+   "name": "error-syntax-unclosed-tag",
+   "env": "hf",
+   "template": "{% if true %}a",
+   "vars": {},
+   "error": "TemplateSyntaxError: Unexpected end of template. Jinja was looking for the following tags: 'elif' or 'else' or 'endif'. The innermost block that needs to be closed is 'if'."
+  },
+  {
+   "name": "error-syntax-unexpected-end",
+   "env": "hf",
+   "template": "{% endif %}",
+   "vars": {},
+   "error": "TemplateSyntaxError: Encountered unknown tag 'endif'."
+  },
+  {
+   "name": "error-syntax-bad-expr",
+   "env": "hf",
+   "template": "{{ 1 + }}",
+   "vars": {},
+   "error": "TemplateSyntaxError: unexpected 'end of print statement'"
+  },
+  {
+   "name": "error-syntax-unknown-tag",
+   "env": "hf",
+   "template": "{% frobnicate %}",
+   "vars": {},
+   "error": "TemplateSyntaxError: Encountered unknown tag 'frobnicate'."
+  },
+  {
+   "name": "error-syntax-unclosed-var",
+   "env": "hf",
+   "template": "{{ 1 ",
+   "vars": {},
+   "error": "TemplateSyntaxError: unexpected end of template, expected 'end of print statement'."
+  },
+  {
+   "name": "error-unpack-count",
+   "env": "hf",
+   "template": "{% set a, b = [1, 2, 3] %}",
+   "vars": {},
+   "error": "ValueError: too many values to unpack (expected 2)"
+  },
+  {
+   "name": "error-set-attr-nonnamespace",
+   "env": "hf",
+   "template": "{% set d.x = 1 %}",
+   "vars": {
+    "d": {}
+   },
+   "error": "TemplateRuntimeError: cannot assign attribute on non-namespace object"
+  },
+  {
+   "name": "error-index-type",
+   "env": "hf",
+   "template": "{{ [1][ 'a' ] }}",
+   "vars": {},
+   "output": ""
+  },
+  {
+   "name": "error-subscript-none",
+   "env": "hf",
+   "template": "{{ a[0] }}",
+   "vars": {
+    "a": null
+   },
+   "output": ""
+  },
+  {
+   "name": "error-sandbox-private",
+   "env": "hf",
+   "template": "{{ ''.__class__ }}",
+   "vars": {},
+   "output": ""
+  },
+  {
+   "name": "plain-whitespace",
+   "env": "plain",
+   "template": "a\n  {% if true %}\n    b\n  {% endif %}\nc\n{# x #}\nd",
+   "vars": {},
+   "output": "a\n  \n    b\n  \nc\n\nd"
+  },
+  {
+   "name": "plain-minus",
+   "env": "plain",
+   "template": "a\n  {%- if true %}\n    b\n  {%- endif %}\nc",
+   "vars": {},
+   "output": "a\n    b\nc"
+  },
+  {
+   "name": "plain-tojson",
+   "env": "plain",
+   "template": "{{ d | tojson }}|{{ d | tojson(indent=2) }}|{{ 'é<>&\\'\"' | tojson }}|{{ '😀' | tojson }}|{{ [1.5, none, true] | tojson }}",
+   "vars": {
+    "d": {
+     "b": 1,
+     "a": [
+      "é"
+     ]
+    }
+   },
+   "output": "{\"a\": [\"\\u00e9\"], \"b\": 1}|{\n  \"a\": [\n    \"\\u00e9\"\n  ],\n  \"b\": 1\n}|\"\\u00e9\\u003c\\u003e\\u0026\\u0027\\\"\"|\"\\ud83d\\ude00\"|[1.5, null, true]"
+  },
+  {
+   "name": "plain-escape",
+   "env": "plain",
+   "template": "{{ '<a href=\"x\">&</a>' | e }}{{ '<b>' | safe }}{{ 'x' | forceescape }}",
+   "vars": {},
+   "output": "&lt;a href=&#34;x&#34;&gt;&amp;&lt;/a&gt;<b>x"
+  },
+  {
+   "name": "plain-no-extra-globals",
+   "env": "plain",
+   "template": "{{ raise_exception is defined }}{{ strftime_now is defined }}{{ range is defined }}{{ dict is defined }}{{ namespace is defined }}",
+   "vars": {},
+   "output": "FalseFalseTrueTrueTrue"
+  },
+  {
+   "name": "plain-dict-global",
+   "env": "plain",
+   "template": "{{ dict(a=1, b=2) }}{{ dict(a=1).a }}",
+   "vars": {},
+   "output": "{'a': 1, 'b': 2}1"
+  },
+  {
+   "name": "loop-depth",
+   "env": "hf",
+   "template": "{% for x in [1] %}{% for y in [1] %}{{ loop.depth }}{{ loop.depth0 }}{% endfor %}{{ loop.depth }}{% endfor %}",
+   "vars": {},
+   "output": "101"
+  },
+  {
+   "name": "include",
+   "env": "plain",
+   "template": "[{% include 'inc' %}]",
+   "vars": {
+    "x": 1
+   },
+   "output": "[INC[1]]"
+  },
+  {
+   "name": "include-sees-loop-vars",
+   "env": "plain",
+   "template": "{% for x in [1, 2] %}{% include 'inc' %}{% endfor %}",
+   "vars": {},
+   "output": "INC[1]INC[2]"
+  },
+  {
+   "name": "include-ignore-missing",
+   "env": "plain",
+   "template": "[{% include 'nope' ignore missing %}]{% include 'inc' ignore missing with context %}",
+   "vars": {
+    "x": 3
+   },
+   "output": "[]INC[3]"
+  },
+  {
+   "name": "include-missing",
+   "env": "plain",
+   "template": "{% include 'nope' %}",
+   "vars": {},
+   "error": "TemplateNotFound: nope"
+  },
+  {
+   "name": "include-expression",
+   "env": "plain",
+   "template": "{% include 'i' ~ 'nc' %}",
+   "vars": {
+    "x": "v"
+   },
+   "output": "INC[v]"
+  },
+  {
+   "name": "extends-block",
+   "env": "plain",
+   "template": "{% extends 'base' %}{% block b %}child{% endblock %}",
+   "vars": {},
+   "output": "AchildZ"
+  },
+  {
+   "name": "extends-super",
+   "env": "plain",
+   "template": "{% extends 'base' %}{% block b %}<{{ super() }}>{% endblock %}",
+   "vars": {},
+   "output": "A<base>Z"
+  },
+  {
+   "name": "extends-default-block",
+   "env": "plain",
+   "template": "{% extends 'base' %}",
+   "vars": {},
+   "output": "AbaseZ"
+  },
+  {
+   "name": "extends-top-level-text-ignored",
+   "env": "plain",
+   "template": "{% extends 'base' %}ignored{% set q = 'Q' %}{% block b %}{{ q }}{% endblock %}",
+   "vars": {},
+   "output": "AQZ"
+  },
+  {
+   "name": "block-alone",
+   "env": "plain",
+   "template": "{% block b %}x{{ 1 + 1 }}{% endblock b %}",
+   "vars": {},
+   "output": "x2"
+  },
+  {
+   "name": "import",
+   "env": "plain",
+   "template": "{% import 'mac' as m %}{{ m.m() }}",
+   "vars": {},
+   "output": "M"
+  },
+  {
+   "name": "from-import",
+   "env": "plain",
+   "template": "{% from 'mac' import m %}{{ m() }}{% from 'mac' import m as n %}{{ n() }}",
+   "vars": {},
+   "output": "MM"
+  }
+ ],
+ "templates": {
+  "mistral-v0_3.jinja": {
+   "system-user": {
+    "output": "<s>[INST] You are a helpful assistant.\n\nHello![/INST]"
+   },
+   "multi-turn": {
+    "output": "<s>[INST] What is 2+2?[/INST] 4</s>[INST] And 3+3?[/INST]"
+   },
+   "no-generation-prompt": {
+    "output": "<s>[INST] Name a colour.[/INST] Blue.</s>"
+   },
+   "tools": {
+    "output": "<s>[AVAILABLE_TOOLS] [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"The current weather in a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\"]}}}][/AVAILABLE_TOOLS][INST] Weather in Oslo?[/INST][TOOL_CALLS] [{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"unit\": \"celsius\"}, \"id\": \"call00001\"}]</s>[TOOL_RESULTS] {\"content\": {\"temperature\": 3, \"sky\": \"cloudy\"}, \"call_id\": \"call00001\"}[/TOOL_RESULTS]"
+   },
+   "tools-no-call": {
+    "output": "<s>[AVAILABLE_TOOLS] [{\"type\": \"function\", \"function\": {\"name\": \"add\", \"description\": \"Adds two numbers\", \"parameters\": {\"type\": \"object\", \"properties\": {\"a\": {\"type\": \"number\"}, \"b\": {\"type\": \"number\"}}, \"required\": [\"a\", \"b\"]}}}][/AVAILABLE_TOOLS][INST] Add 2 and 3 & tell me <why>.[/INST]"
+   },
+   "reasoning": {
+    "output": "<s>[INST] Hi[/INST] Hello! How can I help?</s>[INST] Tell me a joke.[/INST]"
+   },
+   "no-thinking": {
+    "output": "<s>[INST] Hi[/INST]"
+   },
+   "parts": {
+    "error": "TypeError: can only concatenate str (not \"list\") to str"
+   },
+   "assistant-think-in-content": {
+    "output": "<s>[INST] Q1[/INST] <think>\nreasoning here\n</think>\n\nA1</s>[INST] Q2[/INST]"
+   },
+   "parallel-calls-string-args": {
+    "output": "<s>[INST] Weather in Oslo and Bergen?[/INST][TOOL_CALLS] [{\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Oslo\\\"}\", \"id\": \"call00001\"}, {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Bergen\\\"}\", \"id\": \"call00002\"}]</s>[TOOL_RESULTS] {\"content\": 3 degrees, \"call_id\": \"call00001\"}[/TOOL_RESULTS][TOOL_RESULTS] {\"content\": 5 degrees, \"call_id\": \"call00002\"}[/TOOL_RESULTS] Oslo 3, Bergen 5.</s>[AVAILABLE_TOOLS] [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"The current weather in a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\"]}}}][/AVAILABLE_TOOLS][INST] Thanks[/INST]"
+   },
+   "long-system-quotes": {
+    "output": "<s>[INST] Rules:\n- say \"hi\"\n- use 'quotes' \\ backslash\n\n  indented\n\n  spaced  \n[/INST]"
+   }
+  },
+  "olmo2.jinja": {
+   "system-user": {
+    "output": "<s><|system|>\nYou are a helpful assistant.\n<|user|>\nHello!\n<|assistant|>\n"
+   },
+   "multi-turn": {
+    "output": "<s><|user|>\nWhat is 2+2?\n<|assistant|>\n4</s>\n<|user|>\nAnd 3+3?\n<|assistant|>\n"
+   },
+   "no-generation-prompt": {
+    "output": "<s><|system|>\nBe brief.\n<|user|>\nName a colour.\n<|assistant|>\nBlue.</s>"
+   },
+   "tools": {
+    "output": "<s><|system|>\nYou can look the weather up.\n<|user|>\nWeather in Oslo?\n<|assistant|>\n</s>\n<|assistant|>\n"
+   },
+   "tools-no-call": {
+    "output": "<s><|user|>\nAdd 2 and 3 & tell me <why>.\n<|assistant|>\n"
+   },
+   "reasoning": {
+    "output": "<s><|user|>\nHi\n<|assistant|>\nHello! How can I help?</s>\n<|user|>\nTell me a joke.\n<|assistant|>\n"
+   },
+   "no-thinking": {
+    "output": "<s><|user|>\nHi\n<|assistant|>\n"
+   },
+   "parts": {
+    "error": "TypeError: can only concatenate str (not \"list\") to str"
+   },
+   "assistant-think-in-content": {
+    "output": "<s><|user|>\nQ1\n<|assistant|>\n<think>\nreasoning here\n</think>\n\nA1</s>\n<|user|>\nQ2\n<|assistant|>\n"
+   },
+   "parallel-calls-string-args": {
+    "error": "TypeError: can only concatenate str (not \"NoneType\") to str"
+   },
+   "long-system-quotes": {
+    "output": "<s><|system|>\nRules:\n- say \"hi\"\n- use 'quotes' \\ backslash\n\n  indented\n<|user|>\n  spaced  \n\n<|assistant|>\n"
+   }
+  },
+  "phi3_5.jinja": {
+   "system-user": {
+    "output": "<|system|>\nYou are a helpful assistant.<|end|>\n<|user|>\nHello!<|end|>\n<|assistant|>\n"
+   },
+   "multi-turn": {
+    "output": "<|user|>\nWhat is 2+2?<|end|>\n<|assistant|>\n4<|end|>\n<|user|>\nAnd 3+3?<|end|>\n<|assistant|>\n"
+   },
+   "no-generation-prompt": {
+    "output": "<|system|>\nBe brief.<|end|>\n<|user|>\nName a colour.<|end|>\n<|assistant|>\nBlue.<|end|>\n</s>"
+   },
+   "tools": {
+    "output": "<|system|>\nYou can look the weather up.<|end|>\n<|user|>\nWeather in Oslo?<|end|>\n<|assistant|>\n<|end|>\n<|assistant|>\n"
+   },
+   "tools-no-call": {
+    "output": "<|user|>\nAdd 2 and 3 & tell me <why>.<|end|>\n<|assistant|>\n"
+   },
+   "reasoning": {
+    "output": "<|user|>\nHi<|end|>\n<|assistant|>\nHello! How can I help?<|end|>\n<|user|>\nTell me a joke.<|end|>\n<|assistant|>\n"
+   },
+   "no-thinking": {
+    "output": "<|user|>\nHi<|end|>\n<|assistant|>\n"
+   },
+   "parts": {
+    "error": "TypeError: can only concatenate str (not \"list\") to str"
+   },
+   "assistant-think-in-content": {
+    "output": "<|user|>\nQ1<|end|>\n<|assistant|>\n<think>\nreasoning here\n</think>\n\nA1<|end|>\n<|user|>\nQ2<|end|>\n<|assistant|>\n"
+   },
+   "parallel-calls-string-args": {
+    "error": "TypeError: can only concatenate str (not \"NoneType\") to str"
+   },
+   "long-system-quotes": {
+    "output": "<|system|>\nRules:\n- say \"hi\"\n- use 'quotes' \\ backslash\n\n  indented<|end|>\n<|user|>\n  spaced  \n<|end|>\n<|assistant|>\n"
+   }
+  },
+  "qwen2_5.jinja": {
+   "system-user": {
+    "output": "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "multi-turn": {
+    "output": "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n4<|im_end|>\n<|im_start|>user\nAnd 3+3?<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "no-generation-prompt": {
+    "output": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\nBlue.<|im_end|>\n"
+   },
+   "tools": {
+    "output": "<|im_start|>system\nYou can look the weather up.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"The current weather in a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{{\"name\": <function-name>, \"arguments\": <args-json-object>}}\n</tool_call><|im_end|>\n<|im_start|>user\nWeather in Oslo?<|im_end|>\n<|im_start|>assistant\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"unit\": \"celsius\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n{\"temperature\": 3, \"sky\": \"cloudy\"}\n</tool_response><|im_end|>\n<|im_start|>assistant\n"
+   },
+   "tools-no-call": {
+    "output": "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"add\", \"description\": \"Adds two numbers\", \"parameters\": {\"type\": \"object\", \"properties\": {\"a\": {\"type\": \"number\"}, \"b\": {\"type\": \"number\"}}, \"required\": [\"a\", \"b\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{{\"name\": <function-name>, \"arguments\": <args-json-object>}}\n</tool_call><|im_end|>\n<|im_start|>user\nAdd 2 and 3 & tell me <why>.<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "reasoning": {
+    "output": "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHello! How can I help?<|im_end|>\n<|im_start|>user\nTell me a joke.<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "no-thinking": {
+    "output": "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "parts": {
+    "error": "TypeError: can only concatenate str (not \"list\") to str"
+   },
+   "assistant-think-in-content": {
+    "output": "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\nQ1<|im_end|>\n<|im_start|>assistant\n<think>\nreasoning here\n</think>\n\nA1<|im_end|>\n<|im_start|>user\nQ2<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "parallel-calls-string-args": {
+    "output": "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"The current weather in a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{{\"name\": <function-name>, \"arguments\": <args-json-object>}}\n</tool_call><|im_end|>\n<|im_start|>user\nWeather in Oslo and Bergen?<|im_end|>\n<|im_start|>assistant\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Oslo\\\"}\"}\n</tool_call>\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Bergen\\\"}\"}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n3 degrees\n</tool_response>\n<tool_response>\n5 degrees\n</tool_response><|im_end|>\n<|im_start|>assistant\nOslo 3, Bergen 5.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "long-system-quotes": {
+    "output": "<|im_start|>system\nRules:\n- say \"hi\"\n- use 'quotes' \\ backslash\n\n  indented<|im_end|>\n<|im_start|>user\n  spaced  \n<|im_end|>\n<|im_start|>assistant\n"
+   }
+  },
+  "qwen3.jinja": {
+   "system-user": {
+    "output": "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "multi-turn": {
+    "output": "<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n4<|im_end|>\n<|im_start|>user\nAnd 3+3?<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "no-generation-prompt": {
+    "output": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nBlue.<|im_end|>\n"
+   },
+   "tools": {
+    "output": "<|im_start|>system\nYou can look the weather up.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"The current weather in a city\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"The city\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}}, \"required\": [\"city\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n<|im_start|>user\nWeather in Oslo?<|im_end|>\n<|im_start|>assistant\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\", \"unit\": \"celsius\"}}\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n{\"temperature\": 3, \"sky\": \"cloudy\"}\n</tool_response><|im_end|>\n<|im_start|>assistant\n"
+   },
+   "tools-no-call": {
+    "output": "<|im_start|>system\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"add\", \"description\": \"Adds two numbers\", \"parameters\": {\"type\": \"object\", \"properties\": {\"a\": {\"type\": \"number\"}, \"b\": {\"type\": \"number\"}}, \"required\": [\"a\", \"b\"]}}}\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n<|im_start|>user\nAdd 2 and 3 & tell me <why>.<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "reasoning": {
+    "output": "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHello! How can I help?<|im_end|>\n<|im_start|>user\nTell me a joke.<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "no-thinking": {
+    "output": "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+   },
+   "parts": {
+    "error": "TypeError: can only concatenate str (not \"list\") to str"
+   },
+   "assistant-think-in-content": {
+    "output": "<|im_start|>user\nQ1<|im_end|>\n<|im_start|>assistant\nA1<|im_end|>\n<|im_start|>user\nQ2<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "parallel-calls-string-args": {
+    "error": "TypeError: argument of type 'NoneType' is not iterable"
+   },
+   "long-system-quotes": {
+    "output": "<|im_start|>system\nRules:\n- say \"hi\"\n- use 'quotes' \\ backslash\n\n  indented<|im_end|>\n<|im_start|>user\n  spaced  \n<|im_end|>\n<|im_start|>assistant\n"
+   }
+  },
+  "smollm2.jinja": {
+   "system-user": {
+    "output": "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nHello!<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "multi-turn": {
+    "output": "<|im_start|>system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face<|im_end|>\n<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n4<|im_end|>\n<|im_start|>user\nAnd 3+3?<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "no-generation-prompt": {
+    "output": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nName a colour.<|im_end|>\n<|im_start|>assistant\nBlue.<|im_end|>\n"
+   },
+   "tools": {
+    "output": "<|im_start|>system\nYou can look the weather up.<|im_end|>\n<|im_start|>user\nWeather in Oslo?<|im_end|>\n<|im_start|>assistant\n<|im_end|>\n<|im_start|>tool\n{\"temperature\": 3, \"sky\": \"cloudy\"}<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "tools-no-call": {
+    "output": "<|im_start|>system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face<|im_end|>\n<|im_start|>user\nAdd 2 and 3 & tell me <why>.<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "reasoning": {
+    "output": "<|im_start|>system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHello! How can I help?<|im_end|>\n<|im_start|>user\nTell me a joke.<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "no-thinking": {
+    "output": "<|im_start|>system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "parts": {
+    "error": "TypeError: can only concatenate str (not \"list\") to str"
+   },
+   "assistant-think-in-content": {
+    "output": "<|im_start|>system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face<|im_end|>\n<|im_start|>user\nQ1<|im_end|>\n<|im_start|>assistant\n<think>\nreasoning here\n</think>\n\nA1<|im_end|>\n<|im_start|>user\nQ2<|im_end|>\n<|im_start|>assistant\n"
+   },
+   "parallel-calls-string-args": {
+    "error": "TypeError: can only concatenate str (not \"NoneType\") to str"
+   },
+   "long-system-quotes": {
+    "output": "<|im_start|>system\nRules:\n- say \"hi\"\n- use 'quotes' \\ backslash\n\n  indented<|im_end|>\n<|im_start|>user\n  spaced  \n<|im_end|>\n<|im_start|>assistant\n"
+   }
+  }
+ },
+ "unsupported": [
+  {
+   "name": "groupby",
+   "env": "plain",
+   "template": "{% for g in xs | groupby('k') %}{{ g.grouper }}:{{ g.list | length }};{% endfor %}",
+   "vars": {
+    "xs": [
+     {
+      "k": "a"
+     },
+     {
+      "k": "b"
+     },
+     {
+      "k": "a"
+     }
+    ]
+   },
+   "output": "a:2;b:1;"
+  },
+  {
+   "name": "for-nested-unpack",
+   "env": "plain",
+   "template": "{% for i, (a, b) in [(0, (1, 2))] %}{{ i }}{{ a }}{{ b }}{% endfor %}",
+   "vars": {},
+   "output": "012"
+  },
+  {
+   "name": "with",
+   "env": "plain",
+   "template": "{% with a = 1 %}{{ a }}{% endwith %}",
+   "vars": {},
+   "output": "1"
+  },
+  {
+   "name": "autoescape-block",
+   "env": "plain",
+   "template": "{% autoescape true %}{{ '<' }}{% endautoescape %}",
+   "vars": {},
+   "output": "&lt;"
+  },
+  {
+   "name": "for-recursive",
+   "env": "plain",
+   "template": "{% for x in [[1, [2]]] recursive %}{{ x }}{{ loop(x[1:]) if x is iterable }}{% endfor %}",
+   "vars": {},
+   "output": "[1, [2]][2]"
+  },
+  {
+   "name": "set-filter-block",
+   "env": "plain",
+   "template": "{% set x | upper %}abc{% endset %}{{ x }}",
+   "vars": {},
+   "output": "ABC"
+  },
+  {
+   "name": "loop-changed",
+   "env": "plain",
+   "template": "{% for x in [1, 1, 2] %}{{ loop.changed(x) }}{% endfor %}",
+   "vars": {},
+   "output": "TrueFalseTrue"
+  },
+  {
+   "name": "cycler",
+   "env": "plain",
+   "template": "{% set c = cycler('a', 'b') %}{{ c.next() }}{{ c.next() }}{{ c.next() }}",
+   "vars": {},
+   "output": "aba"
+  },
+  {
+   "name": "joiner",
+   "env": "plain",
+   "template": "{% set j = joiner(',') %}{{ j() }}a{{ j() }}b",
+   "vars": {},
+   "output": "a,b"
+  },
+  {
+   "name": "lipsum",
+   "env": "plain",
+   "template": "{{ lipsum(1) | length > 5 }}",
+   "vars": {},
+   "output": "True"
+  },
+  {
+   "name": "line-statements-comment-prefix-n/a",
+   "env": "plain",
+   "template": "{{ 'x' is sameas 'x' }}{{ 'a' ~ 'b' if true }}{{ [1, 2] | pprint | length > 0 }}",
+   "vars": {},
+   "output": "TrueabTrue"
+  }
+ ]
+}

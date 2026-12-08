@@ -1,0 +1,164 @@
+<?php
+namespace Charm\Jinja;
+
+/**
+ * Settings and extensions shared by the templates it compiles.
+ *
+ *     $env = new Environment();
+ *     $env->addFilter('shout', fn(string $s) => strtoupper($s) . '!');
+ *     echo $env->fromString('{{ name | shout }}')->render(['name' => 'hi']);   // HI!
+ *
+ * Values passed to registered functions, filters and tests are plain PHP values (dicts as associative arrays, an undefined value as null);
+ * what they return is imported the same way as a render() context.
+ */
+final class Environment
+{
+    /** @var array<string, \Closure> */
+    public array $filters = [];
+    /** @var array<string, \Closure> */
+    public array $tests = [];
+    /** @var array<string, mixed> */
+    public array $globals = [];
+
+    /**
+     * @param bool $trimBlocks remove the first newline after a block tag (jinja2's trim_blocks)
+     * @param bool $lstripBlocks remove the spaces and tabs before a block tag that starts a line (jinja2's lstrip_blocks)
+     * @param bool $plainJson tojson as Hugging Face transformers has it: non-ASCII kept, keys unsorted, no HTML escaping
+     *                        (jinja2's own: ASCII only, keys sorted, < > & ' written as < ...)
+     */
+    public function __construct(
+        public readonly bool $trimBlocks = false,
+        public readonly bool $lstripBlocks = false,
+        public readonly bool $plainJson = false,
+        public readonly ?Loader $loader = null,
+        \Psr\SimpleCache\CacheInterface|string|false|null $cache = null,
+        public readonly bool $autoReload = true,
+        public readonly bool $strictReload = false,
+        private readonly ?\Psr\Log\LoggerInterface $logger = null,
+    ) {
+        $this->cache = match (true) {
+            $cache === false => null,
+            is_object($cache) => $cache,
+            is_string($cache) => new FilesystemCache($cache),
+            default => ($dir = FilesystemCache::defaultDirectory()) === null ? null : new FilesystemCache($dir),
+        };
+        $this->cacheDisabled = $cache === false || ($cache === null && getenv('CHARM_JINJA_CACHE') === '0');
+    }
+
+    public const VERSION = '0.1.0';
+
+    private FilesystemCache|\Psr\SimpleCache\CacheInterface|null $cache;
+    private bool $cacheDisabled;
+
+    /** Where compiled templates are kept: "disabled", "filesystem: <dir>", "memory: <reason>" (the directory could not be written) or "psr-16" */
+    public function cacheStatus(): string
+    {
+        return match (true) {
+            $this->cache instanceof FilesystemCache => $this->cache->status(),
+            $this->cache !== null => 'psr-16',
+            $this->cacheDisabled => 'disabled',
+            default => 'memory: no writable cache directory',
+        };
+    }
+
+    /** @var array<string, Template> compiled templates by the hash of their source and options */
+    private array $compiled = [];
+
+    /**
+     * An environment as transformers' apply_chat_template() has it: trim_blocks, lstrip_blocks, the plain tojson, and the globals
+     * raise_exception(message) and strftime_now(format).
+     * @param ?\DateTimeImmutable $now what strftime_now() formats (null: the time of the call)
+     */
+    public static function huggingFace(?\DateTimeImmutable $now = null): self
+    {
+        $env = new self(true, true, true);
+        $env->addGlobal('raise_exception', fn($message = '') => throw new TemplateError((string)$message));
+        $env->addGlobal('strftime_now', fn($format) => Runtime::strftime((string)$format, $now ?? new \DateTimeImmutable()));
+        return $env;
+    }
+
+    /** A function for {{ f(x) }}; or any other value, for {{ name }} */
+    public function addGlobal(string $name, mixed $value): static
+    {
+        $this->globals[$name] = Runtime::import($value);
+        return $this;
+    }
+
+    /** A filter: fn($value, ...$arguments) for {{ value | name(...$arguments) }}; keyword arguments arrive as named arguments */
+    public function addFilter(string $name, \Closure $filter): static
+    {
+        $this->filters[$name] = $filter;
+        return $this;
+    }
+
+    /** A test: fn($value, ...$arguments): bool for {% if value is name(...$arguments) %} */
+    public function addTest(string $name, \Closure $test): static
+    {
+        $this->tests[$name] = $test;
+        return $this;
+    }
+
+    /**
+     * Compile a template. The same source gives the same Template object, so calling this for every render costs a hash.
+     * @throws TemplateError on a syntax error
+     */
+    public function fromString(string $source): Template
+    {
+        $key = sha1(self::VERSION . $this->options() . "\0string\0" . $source);
+        return $this->compiled[$key] ??= $this->compile($key, fn() => $source);
+    }
+
+    /**
+     * The named template from the loader. A loader that is Stamped is asked only for a stamp (a stat), and the source is read only
+     * when the template has changed or has not been compiled before.
+     * @return ?Template null if it is missing and $ignoreMissing is true
+     * @throws TemplateError
+     */
+    public function load(string $name, bool $ignoreMissing = false): ?Template
+    {
+        $loader = $this->loader;
+        if ($loader instanceof Stamped && !$this->strictReload) {
+            $stamp = $this->autoReload ? $loader->stamp($name) : '';
+            if ($stamp === null) return $ignoreMissing ? null : throw new TemplateError("Template '$name' not found");
+            $key = sha1(self::VERSION . $this->options() . "\0file\0" . $loader->identity() . "\0$name\0$stamp");
+            return $this->compiled[$key] ??= $this->compile($key, fn() => $loader->source($name) ?? throw new TemplateError("Template '$name' not found"));
+        }
+        $source = $loader?->source($name);
+        if ($source === null) {
+            if ($ignoreMissing) return null;
+            throw new TemplateError("Template '$name' not found" . ($loader === null ? ' (the environment has no loader)' : ''));
+        }
+        return $this->fromString($source);
+    }
+
+    private function options(): string
+    {
+        return ($this->trimBlocks ? 't' : 'f') . ($this->lstripBlocks ? 't' : 'f');
+    }
+
+    private function compile(string $key, \Closure $source): Template
+    {
+        $cache = $this->cache;
+        $psrKey = 'charm_jinja_' . $key;
+        if ($cache instanceof FilesystemCache) {
+            $tree = $cache->load($key);
+        } elseif ($cache !== null) {   // (PSR-16: the PHP source of the tree, evaluated once per process)
+            $php = $cache->get($psrKey);
+            $tree = is_string($php) ? eval(substr($php, 6)) : null;
+        } else {
+            $tree = null;
+        }
+        if (!is_array($tree)) {
+            $tree = (new Parser($source(), $this->trimBlocks, $this->lstripBlocks))->parse();
+            $this->logger?->debug('charm/jinja: compiled a template', ['key' => $key]);
+            if ($cache instanceof FilesystemCache) {
+                $before = $cache->status();
+                $cache->store($key, $tree);
+                if ($cache->status() !== $before) $this->logger?->warning('charm/jinja: the cache cannot be written, templates are kept in memory only (' . $cache->status() . ')');
+            }
+            if ($cache !== null && !$cache instanceof FilesystemCache) $cache->set($psrKey, FilesystemCache::source($tree));
+        }
+        [$body, $blocks] = (new Compiler())->template($tree);
+        return new Template($this, $body, $blocks);
+    }
+}

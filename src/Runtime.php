@@ -1,0 +1,614 @@
+<?php
+namespace Charm\Jinja;
+
+/** @internal renders a tree */
+final class Runtime
+{
+    /** @var list<array<string, mixed>> variable scopes, the innermost last */
+    public array $scopes = [];
+    public int $depth = 0;           // loops entered
+    public ?string $ctl = null;      // 'break' or 'continue' while unwinding a loop body
+    public ?Template $parent = null; // set by {% extends %}
+    /** @var array<string, list<\Closure>> the bodies of each block, the most derived template's first */
+    public array $blocks = [];
+
+    public function __construct(public readonly Environment $env) {}
+
+    /** a PHP value as a template value: arrays that are not lists (and objects) become dicts, recursively */
+    public static function import(mixed $v): mixed
+    {
+        if ($v instanceof JDict || $v instanceof JNamespace || $v instanceof JUndefined || $v instanceof JCallable) return $v;
+        if ($v instanceof \Closure) return new JCallable(fn(...$a) => self::import($v(...self::export($a))));
+        if ($v instanceof \JsonSerializable) $v = $v->jsonSerialize();
+        if (is_object($v)) $v = get_object_vars($v) ?: new JDict();
+        if ($v instanceof JDict) return $v;
+        if (is_array($v)) {
+            if (array_is_list($v)) return array_map([self::class, 'import'], $v);
+            $d = [];
+            foreach ($v as $k => $x) $d[(string)$k] = self::import($x);
+            return new JDict($d);
+        }
+        return $v;
+    }
+
+    /** a template value as a plain PHP value: dicts become associative arrays, an undefined value null */
+    public static function export(mixed $v): mixed
+    {
+        if ($v instanceof JDict || $v instanceof JNamespace) return array_map([self::class, 'export'], $v->items);
+        if ($v instanceof JUndefined) return null;
+        if (is_array($v)) return array_map([self::class, 'export'], $v);
+        return $v;
+    }
+
+    /** the top scope: the context, then the environment's globals, then the builtin functions */
+    public function start(array $context): void
+    {
+        $this->scopes = [array_map([self::class, 'import'], $context) + $this->env->globals + [
+            'namespace' => new JCallable(fn(...$kw) => new JNamespace(array_filter($kw, 'is_string', ARRAY_FILTER_USE_KEY))),
+            'range' => new JCallable(function ($a, $b = null, $c = 1) { if ($b === null) [$a, $b] = [0, $a]; $r = []; for ($i = $a; $c > 0 ? $i < $b : $i > $b; $i += $c) $r[] = $i; return $r; }),
+            'dict' => new JCallable(fn(...$kw) => new JDict(array_filter($kw, 'is_string', ARRAY_FILTER_USE_KEY))),
+        ]];
+    }
+
+    /** every variable visible now, as a context for an included template */
+    public function flat(): array
+    {
+        return array_merge(...$this->scopes);
+    }
+
+    public function renderBlock(string $name, int $level = 0): string
+    {
+        if ($this->parent !== null) return '';   // (a child template's blocks are rendered where the parent places them)
+        $chain = $this->blocks[$name];
+        $super = new JCallable(fn() => $level + 1 < count($chain) ? $this->renderBlock($name, $level + 1) : throw new TemplateError("Block '$name' has no parent block"));
+        $this->scopes[] = ['super' => $super];
+        try { return $chain[$level]($this); } finally { array_pop($this->scopes); }
+    }
+
+    public function lookup(string $name): mixed
+    {
+        for ($i = count($this->scopes) - 1; $i >= 0; $i--) if (array_key_exists($name, $this->scopes[$i])) return $this->scopes[$i][$name];
+        return new JUndefined($name);
+    }
+
+    public function assign(string $name, mixed $v): void
+    {
+        $this->scopes[count($this->scopes) - 1][$name] = $v;
+    }
+
+    public function bind(array $targets, mixed $it): void
+    {
+        if (count($targets) === 1) { $this->assign($targets[0], $it); return; }
+        $vals = self::iterable($it);
+        foreach ($targets as $k => $t) $this->assign($t, $vals[$k] ?? new JUndefined($t));
+    }
+
+    /** the items a loop goes over: a list's, a dict's keys, a string's characters */
+    public static function iterable(mixed $v, bool $undefinedEmpty = false): array
+    {
+        if (is_array($v)) return $v;
+        if ($v instanceof JDict) return array_map('strval', array_keys($v->items));
+        if (is_string($v)) return mb_str_split($v);
+        if ($v instanceof JUndefined && $undefinedEmpty) return [];
+        if ($v === null && $undefinedEmpty) throw new TemplateError("'NoneType' object is not iterable");
+        throw new TemplateError(self::typeName($v) . ' is not iterable');
+    }
+
+    public static function key(mixed $k): string
+    {
+        if (is_string($k)) return $k;
+        if (is_int($k) || is_float($k) || is_bool($k) || $k === null) return self::str($k);
+        throw new TemplateError('Unhashable key ' . self::typeName($k));
+    }
+
+    public function attr(mixed $o, string $name): mixed
+    {
+        if ($o instanceof JUndefined) throw new TemplateError("'" . ($o->name ?: 'value') . "' is undefined (its attribute '$name')");
+        if ($o instanceof JDict) {
+            if (array_key_exists($name, $o->items)) return $o->items[$name];
+            return $this->method($o, $name) ?? new JUndefined($name);
+        }
+        if ($o instanceof JNamespace) return array_key_exists($name, $o->items) ? $o->items[$name] : new JUndefined($name);
+        if (is_array($o) && preg_match('/^\d+$/', $name)) return $o[(int)$name] ?? new JUndefined($name);
+        return $this->method($o, $name) ?? new JUndefined($name);
+    }
+
+    public function item(mixed $o, mixed $k): mixed
+    {
+        if ($o instanceof JUndefined) throw new TemplateError("'" . ($o->name ?: 'value') . "' is undefined (its item " . self::repr($k) . ')');
+        if ($o instanceof JDict) {
+            $key = is_string($k) ? $k : self::key($k);
+            return array_key_exists($key, $o->items) ? $o->items[$key] : new JUndefined(is_string($k) ? $k : '');
+        }
+        if ($o instanceof JNamespace) return $o->items[(string)$k] ?? new JUndefined((string)$k);
+        if (is_array($o) || is_string($o)) {
+            if (is_string($k)) return $this->attr($o, $k);
+            if (!is_int($k) && !is_bool($k)) throw new TemplateError('Indices must be integers, not ' . self::typeName($k));
+            $n = is_array($o) ? count($o) : mb_strlen($o);
+            $i = $k < 0 ? $n + $k : (int)$k;
+            if ($i < 0 || $i >= $n) return new JUndefined('');
+            return is_array($o) ? $o[$i] : mb_substr($o, $i, 1);
+        }
+        return new JUndefined('');
+    }
+
+    /** Python's slicing of a list or string */
+    public static function slice(mixed $o, mixed $a, mixed $b, mixed $step): mixed
+    {
+        $isStr = is_string($o);
+        $items = $isStr ? mb_str_split($o) : (is_array($o) ? $o : throw new TemplateError('Cannot slice ' . self::typeName($o)));
+        $n = count($items);
+        $step = $step ?? 1;
+        if ($step == 0) throw new TemplateError('slice step cannot be zero');
+        $norm = function ($v, $def) use ($n, $step) {
+            if ($v === null) return $def;
+            $v = (int)$v;
+            if ($v < 0) $v += $n;
+            return $step > 0 ? max(0, min($n, $v)) : max(-1, min($n - 1, $v));
+        };
+        $start = $norm($a, $step > 0 ? 0 : $n - 1);
+        $stop = $norm($b, $step > 0 ? $n : -1);
+        $r = [];
+        for ($i = $start; $step > 0 ? $i < $stop : $i > $stop; $i += $step) $r[] = $items[$i];
+        return $isStr ? implode('', $r) : $r;
+    }
+
+    /** the bound methods of strings, dicts and lists that templates call */
+    public function method(mixed $o, string $name): ?JCallable
+    {
+        if (is_string($o)) {
+            return match ($name) {
+                'startswith' => new JCallable(fn($p) => self::anyOf($p, fn($x) => str_starts_with($o, (string)$x))),
+                'endswith' => new JCallable(fn($p) => self::anyOf($p, fn($x) => str_ends_with($o, (string)$x))),
+                'strip' => new JCallable(fn($c = null) => self::strip($o, $c, 3)),
+                'lstrip' => new JCallable(fn($c = null) => self::strip($o, $c, 1)),
+                'rstrip' => new JCallable(fn($c = null) => self::strip($o, $c, 2)),
+                'split' => new JCallable(fn($sep = null, $max = -1) => self::split($o, $sep, (int)$max)),
+                'rsplit' => new JCallable(fn($sep = null, $max = -1) => self::rsplit($o, $sep, (int)$max)),
+                'splitlines' => new JCallable(fn() => preg_split('/\r\n|\r|\n/', rtrim($o, "\r\n")) ?: []),
+                'upper' => new JCallable(fn() => mb_strtoupper($o)),
+                'lower' => new JCallable(fn() => mb_strtolower($o)),
+                'title' => new JCallable(fn() => mb_convert_case($o, MB_CASE_TITLE)),
+                'capitalize' => new JCallable(fn() => mb_strtoupper(mb_substr($o, 0, 1)) . mb_strtolower(mb_substr($o, 1))),
+                'replace' => new JCallable(fn($a, $b, $count = -1) => $count < 0 ? str_replace((string)$a, (string)$b, $o) : self::replaceN($o, (string)$a, (string)$b, (int)$count)),
+                'find' => new JCallable(fn($s) => ($p = mb_strpos($o, (string)$s)) === false ? -1 : $p),
+                'count' => new JCallable(fn($s) => substr_count($o, (string)$s)),
+                'join' => new JCallable(fn($items) => implode($o, array_map([self::class, 'str'], self::iterable($items)))),
+                'format' => new JCallable(fn(...$a) => self::pyformat($o, $a)),
+                'isdigit' => new JCallable(fn() => preg_match('/^\d+$/', $o) === 1),
+                default => null,
+            };
+        }
+        if ($o instanceof JDict) {
+            return match ($name) {
+                'get' => new JCallable(fn($k, $d = null) => array_key_exists(self::key($k), $o->items) ? $o->items[self::key($k)] : $d),
+                'items' => new JCallable(fn() => array_map(null, array_map('strval', array_keys($o->items)), array_values($o->items))),
+                'keys' => new JCallable(fn() => array_map('strval', array_keys($o->items))),
+                'values' => new JCallable(fn() => array_values($o->items)),
+                default => null,
+            };
+        }
+        if (is_array($o)) {
+            return match ($name) {
+                'index' => new JCallable(function ($x) use ($o) { foreach ($o as $i => $v) if (self::eq($v, $x)) return $i; throw new TemplateError('not in list'); }),
+                'count' => new JCallable(fn($x) => count(array_filter($o, fn($v) => self::eq($v, $x)))),
+                default => null,
+            };
+        }
+        return null;
+    }
+
+    /** Python's str.center(): the extra padding goes on the left when the text's length and the width are both odd */
+    public static function center(string $s, int $width): string
+    {
+        $pad = $width - mb_strlen($s);
+        if ($pad <= 0) return $s;
+        $left = intdiv($pad, 2) + ($pad & $width & 1);
+        return str_repeat(' ', $left) . $s . str_repeat(' ', $pad - $left);
+    }
+
+    public static function anyOf(mixed $p, \Closure $f): bool
+    {
+        foreach (is_array($p) ? $p : [$p] as $x) if ($f($x)) return true;
+        return false;
+    }
+
+    public static function strip(string $s, ?string $chars, int $sides): string
+    {
+        if ($chars === null) {
+            $ws = '\s\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}';
+            if ($sides & 1) $s = preg_replace("/^[$ws]+/u", '', $s);
+            if ($sides & 2) $s = preg_replace("/[$ws]+\$/u", '', $s);
+            return $s;
+        }
+        $cs = preg_quote($chars, '/');
+        if ($sides & 1) $s = preg_replace("/^[$cs]+/u", '', $s);
+        if ($sides & 2) $s = preg_replace("/[$cs]+\$/u", '', $s);
+        return $s;
+    }
+
+    public static function split(string $s, ?string $sep, int $max): array
+    {
+        if ($sep === null) {
+            $s = self::strip($s, null, 1);
+            if ($s === '') return [];
+            return $max < 0 ? preg_split('/\s+/u', self::strip($s, null, 2)) : preg_split('/\s+/u', $s, $max + 1);
+        }
+        if ($sep === '') throw new TemplateError('empty separator');
+        return $max < 0 ? explode($sep, $s) : explode($sep, $s, $max + 1);
+    }
+
+    public static function rsplit(string $s, ?string $sep, int $max): array
+    {
+        if ($max < 0 || $sep === null) return self::split($s, $sep, $max);
+        $parts = explode($sep, $s);
+        if (count($parts) <= $max + 1) return $parts;
+        $head = implode($sep, array_slice($parts, 0, count($parts) - $max));
+        return [$head, ...array_slice($parts, count($parts) - $max)];
+    }
+
+    public static function replaceN(string $s, string $a, string $b, int $n): string
+    {
+        if ($a === '') return $s;
+        $out = '';
+        while ($n-- > 0 && ($p = strpos($s, $a)) !== false) { $out .= substr($s, 0, $p) . $b; $s = substr($s, $p + strlen($a)); }
+        return $out . $s;
+    }
+
+    public static function pyformat(string $f, array $a): string
+    {
+        $i = 0;
+        return preg_replace_callback('/\{(\w*)\}/', function ($m) use ($a, &$i) { $k = $m[1] === '' ? $i++ : (preg_match('/^\d+$/', $m[1]) ? (int)$m[1] : $m[1]); return self::str($a[$k] ?? ''); }, $f);
+    }
+
+    public static function truthy(mixed $v): bool
+    {
+        if ($v instanceof JUndefined) return false;
+        if ($v instanceof JDict) return $v->items !== [];
+        if ($v instanceof JNamespace || $v instanceof JCallable) return true;
+        if (is_array($v)) return $v !== [];
+        if (is_string($v)) return $v !== '';
+        if (is_float($v)) return $v != 0.0;
+        return (bool)$v;
+    }
+
+    public static function num(mixed $v, string $op): void
+    {
+        if (!is_int($v) && !is_float($v) && !is_bool($v)) throw new TemplateError("Unsupported operand type for $op: " . self::typeName($v));
+    }
+
+    public static function binary(string $op, mixed $a, mixed $b): mixed
+    {
+        if ($op === '~') return self::str($a) . self::str($b);
+        if ($op === '+') {
+            if (is_string($a) && is_string($b)) return $a . $b;
+            if (is_array($a) && is_array($b)) return [...$a, ...$b];
+            if ($a instanceof JUndefined || $b instanceof JUndefined) throw new TemplateError('An undefined value in +');
+            if (is_string($a) || is_string($b)) throw new TemplateError('can only concatenate str (not "' . self::typeName(is_string($a) ? $b : $a) . '") to str');
+        }
+        if ($op === '*' && (is_string($a) || is_array($a)) && is_int($b)) return is_string($a) ? str_repeat($a, max(0, $b)) : array_merge(...array_fill(0, max(0, $b), $a) ?: [[]]);
+        if ($op === '%' && is_string($a)) return self::percent($a, is_array($b) ? $b : [$b]);
+        self::num($a, $op); self::num($b, $op);
+        return match ($op) {
+            '+' => $a + $b, '-' => $a - $b, '*' => $a * $b,
+            '/' => $b == 0 ? throw new TemplateError('division by zero') : $a / $b + 0.0,
+            '//' => $b == 0 ? throw new TemplateError('division by zero') : (is_int($a) && is_int($b) ? intdiv($a - (($a % $b + $b) % $b), $b) : floor($a / $b)),
+            '%' => $b == 0 ? throw new TemplateError('modulo by zero') : (is_int($a) && is_int($b) ? (($a % $b) + $b) % $b : fmod(fmod($a, $b) + $b, $b)),
+            '**' => $a ** $b,
+        };
+    }
+
+    /** "%s" % x (the %s and %d forms) */
+    public static function percent(string $f, array $a): string
+    {
+        $i = 0;
+        return preg_replace_callback('/%([sdr%])/', function ($m) use ($a, &$i) { return $m[1] === '%' ? '%' : ($m[1] === 'r' ? self::repr($a[$i++] ?? '') : self::str($a[$i++] ?? '')); }, $f);
+    }
+
+    public static function eq(mixed $a, mixed $b): bool
+    {
+        if ($a instanceof JUndefined || $b instanceof JUndefined) return $a instanceof JUndefined && $b instanceof JUndefined;
+        $na = is_int($a) || is_float($a) || is_bool($a);
+        $nb = is_int($b) || is_float($b) || is_bool($b);
+        if ($na && $nb) return $a == $b;
+        if ($a instanceof JDict && $b instanceof JDict) {
+            if (count($a->items) !== count($b->items)) return false;
+            foreach ($a->items as $k => $v) if (!array_key_exists($k, $b->items) || !self::eq($v, $b->items[$k])) return false;
+            return true;
+        }
+        if (is_array($a) && is_array($b)) {
+            if (count($a) !== count($b)) return false;
+            foreach ($a as $k => $v) if (!self::eq($v, $b[$k])) return false;
+            return true;
+        }
+        return $a === $b;
+    }
+
+    public static function compare(string $op, mixed $a, mixed $b): bool
+    {
+        if ($op === '==') return self::eq($a, $b);
+        if ($op === '!=') return !self::eq($a, $b);
+        $ok = ((is_int($a) || is_float($a) || is_bool($a)) && (is_int($b) || is_float($b) || is_bool($b))) || (is_string($a) && is_string($b)) || (is_array($a) && is_array($b));
+        if (!$ok) throw new TemplateError("'$op' not supported between " . self::typeName($a) . ' and ' . self::typeName($b));
+        $c = is_string($a) ? strcmp($a, $b) : ($a <=> $b);
+        return match ($op) { '<' => $c < 0, '>' => $c > 0, '<=' => $c <= 0, '>=' => $c >= 0 };
+    }
+
+    public static function contains(mixed $hay, mixed $needle): bool
+    {
+        if (is_string($hay)) {
+            if (!is_string($needle)) throw new TemplateError("'in <string>' requires string as left operand, not " . self::typeName($needle));
+            return str_contains($hay, $needle);
+        }
+        if ($hay instanceof JDict) return is_string($needle) || is_int($needle) ? array_key_exists((string)$needle, $hay->items) : false;
+        if ($hay instanceof JNamespace) return is_string($needle) && array_key_exists($needle, $hay->items);
+        if (is_array($hay)) { foreach ($hay as $v) if (self::eq($v, $needle)) return true; return false; }
+        if ($hay instanceof JUndefined) return false;   // (jinja2's Undefined iterates as empty)
+        throw new TemplateError("argument of type '" . self::typeName($hay) . "' is not iterable");
+    }
+
+    public static function typeName(mixed $v): string
+    {
+        return match (true) {
+            $v === null => 'NoneType', is_bool($v) => 'bool', is_int($v) => 'int', is_float($v) => 'float', is_string($v) => 'str',
+            is_array($v) => 'list', $v instanceof JDict => 'dict', $v instanceof JUndefined => 'Undefined', $v instanceof JNamespace => 'Namespace', default => 'function',
+        };
+    }
+
+    /** Python's str() */
+    public static function str(mixed $v): string
+    {
+        if (is_string($v)) return $v;
+        if ($v instanceof JUndefined) return '';
+        return self::repr($v);
+    }
+
+    /** Python's repr() (str() for the items of lists and dicts) */
+    public static function repr(mixed $v): string
+    {
+        if ($v === null) return 'None';
+        if ($v === true) return 'True';
+        if ($v === false) return 'False';
+        if (is_int($v)) return (string)$v;
+        if (is_float($v)) return self::float($v);
+        if (is_string($v)) {
+            $q = str_contains($v, "'") && !str_contains($v, '"') ? '"' : "'";
+            $e = strtr($v, ['\\' => '\\\\', "\n" => '\\n', "\r" => '\\r', "\t" => '\\t']);
+            return $q . ($q === "'" ? str_replace("'", "\\'", $e) : $e) . $q;
+        }
+        if (is_array($v)) return '[' . implode(', ', array_map([self::class, 'repr'], $v)) . ']';
+        if ($v instanceof JDict) {
+            $p = [];
+            foreach ($v->items as $k => $x) $p[] = self::repr((string)$k) . ': ' . self::repr($x);
+            return '{' . implode(', ', $p) . '}';
+        }
+        if ($v instanceof JNamespace) return '<Namespace ' . substr(self::repr(new JDict($v->items)), 1, -1) . '>';
+        if ($v instanceof JUndefined) return '';
+        return '<function>';
+    }
+
+    /** Python's repr() of a float: the shortest digits that read back the same, as 1.5, 1e+16, 1e-05 */
+    public static function float(float $v): string
+    {
+        if (is_nan($v)) return 'nan';
+        if (is_infinite($v)) return $v > 0 ? 'inf' : '-inf';
+        if ($v == 0.0) return (fdiv(1, $v) < 0 ? '-' : '') . '0.0';
+        for ($p = 0; $p < 17; $p++) {
+            $s = sprintf('%.' . $p . 'e', $v);
+            if ((float)$s === $v) break;
+        }
+        [$mant, $exp] = explode('e', $s);
+        $exp = (int)$exp;
+        $sign = $mant[0] === '-' ? '-' : '';
+        $digits = str_replace(['-', '.'], '', $mant);
+        if ($exp < -4 || $exp >= 16) {
+            return $sign . $digits[0] . (strlen($digits) > 1 ? '.' . substr($digits, 1) : '') . 'e' . ($exp < 0 ? '-' : '+') . str_pad((string)abs($exp), 2, '0', STR_PAD_LEFT);
+        }
+        if ($exp < 0) return $sign . '0.' . str_repeat('0', -$exp - 1) . $digits;
+        $digits = str_pad($digits, $exp + 1, '0');
+        $frac = substr($digits, $exp + 1);
+        return $sign . substr($digits, 0, $exp + 1) . '.' . ($frac === '' ? '0' : $frac);
+    }
+
+    /** json.dumps (ensure_ascii=$ascii) with Python's separators (', ', ': '; ',' and ': ' with an indent) */
+    public static function json(mixed $v, ?int $indent = null, ?array $sep = null, bool $sortKeys = false, bool $ascii = false, int $level = 0): string
+    {
+        [$item, $kv] = $sep ?? ($indent === null ? [', ', ': '] : [',', ': ']);
+        $nl = $indent === null ? '' : "\n" . str_repeat(' ', $indent * ($level + 1));
+        $end = $indent === null ? '' : "\n" . str_repeat(' ', $indent * $level);
+        if ($v instanceof JUndefined) throw new TemplateError('Object of type Undefined is not JSON serializable');
+        if ($v === null) return 'null';
+        if ($v === true) return 'true';
+        if ($v === false) return 'false';
+        if (is_int($v)) return (string)$v;
+        if (is_float($v)) return is_nan($v) ? 'NaN' : (is_infinite($v) ? ($v > 0 ? 'Infinity' : '-Infinity') : self::float($v));
+        if (is_string($v)) {
+            $q = json_encode($v, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_LINE_TERMINATORS | ($ascii ? 0 : JSON_UNESCAPED_UNICODE) | JSON_INVALID_UTF8_SUBSTITUTE);
+            if ($q === false) throw new TemplateError('Cannot encode a string as JSON');
+            return $q;
+        }
+        if (is_array($v)) {
+            if ($v === []) return '[]';
+            return '[' . $nl . implode($item . $nl, array_map(fn($x) => self::json($x, $indent, $sep, $sortKeys, $ascii, $level + 1), $v)) . $end . ']';
+        }
+        if ($v instanceof JDict || $v instanceof JNamespace) {
+            $items = $v->items;
+            if ($items === []) return '{}';
+            if ($sortKeys) ksort($items, SORT_STRING);
+            $p = [];
+            foreach ($items as $k => $x) $p[] = self::json((string)$k, null, null, false, $ascii) . $kv . self::json($x, $indent, $sep, $sortKeys, $ascii, $level + 1);
+            return '{' . $nl . implode($item . $nl, $p) . $end . '}';
+        }
+        throw new TemplateError('Object of type ' . self::typeName($v) . ' is not JSON serializable');
+    }
+
+    public static function length(mixed $v): int
+    {
+        if (is_string($v)) return mb_strlen($v);
+        if (is_array($v)) return count($v);
+        if ($v instanceof JDict) return count($v->items);
+        if ($v instanceof JUndefined) return 0;
+        throw new TemplateError("object of type '" . self::typeName($v) . "' has no len()");
+    }
+
+    /** attribute access for filters' attribute= (a.b.c, or an index) */
+    public function attrPath(mixed $v, string $path): mixed
+    {
+        foreach (explode('.', $path) as $p) $v = preg_match('/^\d+$/', $p) && is_array($v) ? ($v[(int)$p] ?? new JUndefined($p)) : $this->attr($v, $p);
+        return $v;
+    }
+
+    public function filter(string $name, mixed $v, array $a, array $kw): mixed
+    {
+        if (isset($this->env->filters[$name])) return self::import(($this->env->filters[$name])(self::export($v), ...self::export($a), ...self::export($kw)));
+        switch ($name) {
+            case 'trim': return self::strip(self::str($v), $a[0] ?? $kw['chars'] ?? null, 3);
+            case 'tojson':
+                $plain = $this->env->plainJson;
+                $indent = isset($a[0]) || isset($kw['indent']) ? (int)($a[0] ?? $kw['indent']) : null;
+                $json = self::json($v, $indent, $kw['separators'] ?? null, (bool)($kw['sort_keys'] ?? !$plain), !$plain);
+                return $plain ? $json : strtr($json, ['<' => '\\u003c', '>' => '\\u003e', '&' => '\\u0026', "'" => '\\u0027']);
+            case 'length': case 'count': return self::length($v);
+            case 'string': return self::str($v);
+            case 'safe': return $v;
+            case 'e': case 'escape': case 'forceescape': return strtr(self::str($v), ['&' => '&amp;', '<' => '&lt;', '>' => '&gt;', "'" => '&#39;', '"' => '&#34;']);
+            case 'default': case 'd':
+                $bool = (bool)($a[1] ?? $kw['boolean'] ?? false);
+                return ($v instanceof JUndefined || ($bool && !self::truthy($v))) ? (array_key_exists(0, $a) ? $a[0] : (array_key_exists('default_value', $kw) ? $kw['default_value'] : '')) : $v;
+            case 'items':
+                if ($v instanceof JUndefined) return [];
+                if (!$v instanceof JDict) throw new TemplateError('items: not a mapping');
+                return array_map(null, array_map('strval', array_keys($v->items)), array_values($v->items)) ?: [];
+            case 'dictsort':
+                $items = $v instanceof JDict ? $v->items : [];
+                $by = $a[1] ?? $kw['by'] ?? 'key';
+                $cs = (bool)($a[0] ?? $kw['case_sensitive'] ?? false);
+                $pairs = array_map(null, array_map('strval', array_keys($items)), array_values($items)) ?: [];
+                usort($pairs, function ($x, $y) use ($by, $cs) { $p = $x[$by === 'value' ? 1 : 0]; $q = $y[$by === 'value' ? 1 : 0]; if (!$cs && is_string($p) && is_string($q)) { $p = mb_strtolower($p); $q = mb_strtolower($q); } return is_string($p) ? strcmp($p, $q) : $p <=> $q; });
+                if ($a[2] ?? $kw['reverse'] ?? false) $pairs = array_reverse($pairs);
+                return $pairs;
+            case 'replace': return ($c = $a[2] ?? $kw['count'] ?? null) === null ? str_replace(self::str($a[0]), self::str($a[1]), self::str($v)) : self::replaceN(self::str($v), self::str($a[0]), self::str($a[1]), (int)$c);
+            case 'upper': return mb_strtoupper(self::str($v));
+            case 'lower': return mb_strtolower(self::str($v));
+            case 'capitalize': $s = self::str($v); return mb_strtoupper(mb_substr($s, 0, 1)) . mb_strtolower(mb_substr($s, 1));
+            case 'title': return mb_convert_case(self::str($v), MB_CASE_TITLE);
+            case 'first': $l = self::iterable($v); return $l ? $l[0] : new JUndefined('first');
+            case 'last': $l = self::iterable($v); return $l ? $l[count($l) - 1] : new JUndefined('last');
+            case 'list': return self::iterable($v, true);
+            case 'reverse': return is_string($v) ? implode('', array_reverse(mb_str_split($v))) : array_reverse(self::iterable($v));
+            case 'join':
+                $items = self::iterable($v, true);
+                if (isset($a[1]) || isset($kw['attribute'])) $items = array_map(fn($x) => $this->attrPath($x, (string)($a[1] ?? $kw['attribute'])), $items);
+                return implode(self::str($a[0] ?? $kw['d'] ?? ''), array_map([self::class, 'str'], $items));
+            case 'map':
+                $items = self::iterable($v, true);
+                if (isset($kw['attribute'])) return array_map(fn($x) => ($r = $this->attrPath($x, (string)$kw['attribute'])) instanceof JUndefined && isset($kw['default']) ? $kw['default'] : $r, $items);
+                $f = array_shift($a);
+                return array_map(fn($x) => $this->filter((string)$f, $x, $a, $kw), $items);
+            case 'select': case 'reject':
+                $items = self::iterable($v, true);
+                $t = array_shift($a);
+                return array_values(array_filter($items, fn($x) => ($t === null ? self::truthy($x) : $this->test((string)$t, $x, $a)) === ($name === 'select')));
+            case 'selectattr': case 'rejectattr':
+                $items = self::iterable($v, true);
+                $attr = (string)array_shift($a);
+                $t = array_shift($a);
+                return array_values(array_filter($items, fn($x) => ($t === null ? self::truthy($this->attrPath($x, $attr)) : $this->test((string)$t, $this->attrPath($x, $attr), $a)) === ($name === 'selectattr')));
+            case 'unique':
+                $out = [];
+                foreach (self::iterable($v) as $x) { $dup = false; foreach ($out as $y) if (self::eq($x, $y)) { $dup = true; break; } if (!$dup) $out[] = $x; }
+                return $out;
+            case 'sort':
+                $items = self::iterable($v);
+                $attr = $kw['attribute'] ?? null;
+                usort($items, function ($x, $y) use ($attr) { if ($attr !== null) { $x = $this->attrPath($x, (string)$attr); $y = $this->attrPath($y, (string)$attr); } return is_string($x) ? strcmp(mb_strtolower($x), mb_strtolower($y)) : $x <=> $y; });
+                return ($a[0] ?? $kw['reverse'] ?? false) ? array_reverse($items) : $items;
+            case 'sum':
+                $sum = $a[1] ?? $kw['start'] ?? 0;
+                foreach (self::iterable($v) as $x) $sum = self::binary('+', $sum, isset($kw['attribute']) ? $this->attrPath($x, (string)$kw['attribute']) : $x);
+                return $sum;
+            case 'min': $l = self::iterable($v); return $l ? min($l) : new JUndefined('min');
+            case 'max': $l = self::iterable($v); return $l ? max($l) : new JUndefined('max');
+            case 'int': return is_numeric($v) ? (int)$v : (int)($a[0] ?? 0);
+            case 'float': return is_numeric($v) ? (float)$v : (float)($a[0] ?? 0.0);
+            case 'abs': self::num($v, 'abs'); return abs($v);
+            case 'round':
+                self::num($v, 'round');
+                $p = (int)($a[0] ?? $kw['precision'] ?? 0);
+                return match ($a[1] ?? $kw['method'] ?? 'common') {
+                    'ceil' => ceil($v * 10 ** $p) / 10 ** $p,
+                    'floor' => floor($v * 10 ** $p) / 10 ** $p,
+                    default => round((float)$v, $p, PHP_ROUND_HALF_EVEN),
+                };
+            case 'attr': return $v instanceof JDict ? ($this->method($v, (string)$a[0]) ?? new JUndefined((string)$a[0])) : $this->attr($v, (string)$a[0]);
+            case 'truncate':
+                $s = self::str($v);
+                [$len, $killwords, $end, $leeway] = [(int)($a[0] ?? $kw['length'] ?? 255), (bool)($a[1] ?? $kw['killwords'] ?? false), (string)($a[2] ?? $kw['end'] ?? '...'), (int)($a[3] ?? $kw['leeway'] ?? 5)];
+                if (mb_strlen($s) <= $len + $leeway) return $s;
+                $cut = mb_substr($s, 0, $len - mb_strlen($end));
+                return ($killwords ? $cut : (preg_replace('/\s+\S*$/u', '', $cut) ?? $cut)) . $end;
+            case 'center': return self::center(self::str($v), (int)($a[0] ?? $kw['width'] ?? 80));
+            case 'striptags': return trim(preg_replace('/\s+/u', ' ', preg_replace('/<!--.*?-->|<[^>]*>/s', '', self::str($v))));
+            case 'urlencode': return str_replace('%7E', '~', rawurlencode(self::str($v)));
+            case 'wordcount': return count(preg_split('/\s+/u', trim(self::str($v)), -1, PREG_SPLIT_NO_EMPTY));
+            case 'indent':
+                $w = $a[0] ?? $kw['width'] ?? 4; $pad = is_string($w) ? $w : str_repeat(' ', (int)$w);
+                $first = (bool)($a[1] ?? $kw['first'] ?? false); $blank = (bool)($a[2] ?? $kw['blank'] ?? false);
+                $lines = explode("\n", self::str($v));
+                foreach ($lines as $i => $l) if (($i > 0 || $first) && ($blank || trim($l) !== '')) $lines[$i] = $pad . $l;
+                return implode("\n", $lines);
+            case 'format': return self::percent(self::str($v), $a);
+            case 'batch':
+                $chunks = array_chunk(self::iterable($v), (int)$a[0]);
+                if (isset($a[1]) && $chunks) while (count($chunks[count($chunks) - 1]) < (int)$a[0]) $chunks[count($chunks) - 1][] = $a[1];
+                return $chunks;
+        }
+        throw new TemplateError("No filter named '$name'");
+    }
+
+    public function test(string $name, mixed $v, array $a): bool
+    {
+        if (isset($this->env->tests[$name])) return (bool)($this->env->tests[$name])(self::export($v), ...self::export($a));
+        return match ($name) {
+            'defined' => !$v instanceof JUndefined,
+            'undefined' => $v instanceof JUndefined,
+            'none' => $v === null,
+            'string' => is_string($v),
+            'number' => is_int($v) || is_float($v) || is_bool($v),
+            'integer' => is_int($v),
+            'float' => is_float($v),
+            'boolean' => is_bool($v),
+            'true' => $v === true,
+            'false' => $v === false,
+            'mapping' => $v instanceof JDict,
+            'iterable' => is_array($v) || is_string($v) || $v instanceof JDict,
+            'sequence' => is_array($v) || is_string($v) || $v instanceof JDict,
+            'callable' => $v instanceof JCallable,
+            'odd' => is_int($v) && $v % 2 !== 0,
+            'even' => is_int($v) && $v % 2 === 0,
+            'divisibleby' => is_int($v) && $v % (int)$a[0] === 0,
+            'in' => self::contains($a[0], $v),
+            'eq', 'equalto', '==' => self::eq($v, $a[0]),
+            'ne', '!=' => !self::eq($v, $a[0]),
+            'lt', 'lessthan', '<' => self::compare('<', $v, $a[0]),
+            'le', '<=' => self::compare('<=', $v, $a[0]),
+            'gt', 'greaterthan', '>' => self::compare('>', $v, $a[0]),
+            'ge', '>=' => self::compare('>=', $v, $a[0]),
+            'sameas' => $v === $a[0],
+            'lower' => is_string($v) && mb_strtolower($v) === $v,
+            'upper' => is_string($v) && mb_strtoupper($v) === $v,
+            'startingwith' => is_string($v) && str_starts_with($v, (string)$a[0]),
+            default => throw new TemplateError("No test named '$name'"),
+        };
+    }
+
+    /** strftime() of the formats templates use (%d %b %Y %B %m %y %H %M %S %A %a %j %%) */
+    public static function strftime(string $f, \DateTimeImmutable $t): string
+    {
+        return preg_replace_callback('/%([a-zA-Z%])/', fn($m) => match ($m[1]) {
+            'd' => $t->format('d'), 'b' => $t->format('M'), 'B' => $t->format('F'), 'Y' => $t->format('Y'), 'y' => $t->format('y'), 'm' => $t->format('m'),
+            'H' => $t->format('H'), 'M' => $t->format('i'), 'S' => $t->format('s'), 'A' => $t->format('l'), 'a' => $t->format('D'), 'j' => sprintf('%03d', (int)$t->format('z') + 1),
+            'e' => $t->format('j'), '%' => '%', default => $m[0],
+        }, $f);
+    }
+}
