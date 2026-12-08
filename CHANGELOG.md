@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.2.0] - 2026-12-08
 - jinja2's own test suite (3.1.6) is recorded (`research/record.py`) and replayed: 599 of 670 portable renders pass, 36 differ by design (Python's value semantics:
   documented in the README), 35 are `{% trans %}`. The Skein chat-template corpus (57 templates x 11 conversations, 627 renderings) matches transformers.
 - Sandbox: unsafe attributes (`__class__`, mutators) as jinja2's, `str.format` through the sandbox, bounded `range()`, PHP-specific tests.

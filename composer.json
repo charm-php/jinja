@@ -1,6 +1,6 @@
 {
     "name": "charm/jinja",
-    "description": "Jinja templates in PHP, as Hugging Face chat templates use them, verified byte for byte against Python jinja2: expressions, filters, tests, loops, macros, inheritance and include, compiled to PHP code.",
+    "description": "Jinja templates in PHP, compiled to PHP code: the full template language with inheritance, macros, autoescape and a sandbox, checked against jinja2's own test suite and matching transformers on Hugging Face chat templates.",
     "type": "library",
     "license": "MIT",
     "keywords": ["jinja", "jinja2", "template", "chat template", "huggingface", "llm"],
