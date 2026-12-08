@@ -4,10 +4,8 @@ namespace Charm\Jinja;
 /** @internal renders a tree */
 final class Runtime
 {
-    /** @var list<array<string, mixed>> variable scopes, the innermost last */
-    public array $scopes = [];
-    public int $depth = 0;           // loops entered
-    public ?string $ctl = null;      // 'break' or 'continue' while unwinding a loop body
+    /** @var array<string, mixed> the context: the variables of the render, the globals, the top-level sets */
+    public array $c = [];
     public ?Template $parent = null; // set by {% extends %}
     /** @var array<string, list<\Closure>> the bodies of each block, the most derived template's first */
     public array $blocks = [];
@@ -23,9 +21,16 @@ final class Runtime
         if (is_object($v)) $v = get_object_vars($v) ?: new JDict();
         if ($v instanceof JDict) return $v;
         if (is_array($v)) {
-            if (array_is_list($v)) return array_map([self::class, 'import'], $v);
+            if (array_is_list($v)) {
+                foreach ($v as $k => $x) {   // (a list of scalars is used as it is)
+                    if ($x === null || is_scalar($x)) continue;
+                    $y = self::import($x);
+                    if ($y !== $x) $v[$k] = $y;
+                }
+                return $v;
+            }
             $d = [];
-            foreach ($v as $k => $x) $d[(string)$k] = self::import($x);
+            foreach ($v as $k => $x) $d[(string)$k] = $x === null || is_scalar($x) ? $x : self::import($x);
             return new JDict($d);
         }
         return $v;
@@ -40,47 +45,71 @@ final class Runtime
         return $v;
     }
 
-    /** the top scope: the context, then the environment's globals, then the builtin functions */
+    /** the context: the render's variables, then the environment's globals, then the builtin functions */
     public function start(array $context): void
     {
-        $this->scopes = [array_map([self::class, 'import'], $context) + $this->env->globals + [
+        $this->c = array_map([self::class, 'import'], $context) + $this->env->globals + [
             'namespace' => new JCallable(fn(...$kw) => new JNamespace(array_filter($kw, 'is_string', ARRAY_FILTER_USE_KEY))),
             'range' => new JCallable(function ($a, $b = null, $c = 1) { if ($b === null) [$a, $b] = [0, $a]; $r = []; for ($i = $a; $c > 0 ? $i < $b : $i > $b; $i += $c) $r[] = $i; return $r; }),
             'dict' => new JCallable(fn(...$kw) => new JDict(array_filter($kw, 'is_string', ARRAY_FILTER_USE_KEY))),
-        ]];
+        ];
     }
 
-    /** every variable visible now, as a context for an included template */
-    public function flat(): array
+    /** the context plus the locals of a generated function that are assigned: the context of an included template */
+    public function ctx(array $locals, Unassigned $u): array
     {
-        return array_merge(...$this->scopes);
+        return array_filter($locals, fn($v) => $v !== $u) + $this->c;
+    }
+
+    /** a name not in the context: undefined, or none if it is there as none */
+    public static function miss(array $c, string $name): mixed
+    {
+        return array_key_exists($name, $c) ? null : new JUndefined($name);
+    }
+
+    public static function unpack(mixed $v, int $n): array
+    {
+        $vals = self::iterable($v);
+        if (count($vals) !== $n) throw new TemplateError('Cannot unpack ' . count($vals) . " values into $n");
+        return array_values($vals);
+    }
+
+    public static function setAttr(mixed $ns, string $obj, string $attr, mixed $v): void
+    {
+        if (!$ns instanceof JNamespace) throw new TemplateError("Cannot set an attribute of $obj (not a namespace())");
+        $ns->items[$attr] = $v;
+    }
+
+    public static function imported(JDict $module, string $what): mixed
+    {
+        return array_key_exists($what, $module->items) ? $module->items[$what] : throw new TemplateError("The imported template has no '$what'");
+    }
+
+    public static function neg(mixed $v): mixed
+    {
+        self::num($v, '-');
+        return -$v;
+    }
+
+    /** a call of a template value with positional and named arguments */
+    public function call(mixed $f, array $args, string $what): mixed
+    {
+        if (!$f instanceof JCallable) throw new TemplateError("$what is " . ($f instanceof JUndefined ? 'undefined' : 'not callable'));
+        return ($f->fn)(...$args);
     }
 
     public function renderBlock(string $name, int $level = 0): string
     {
         if ($this->parent !== null) return '';   // (a child template's blocks are rendered where the parent places them)
         $chain = $this->blocks[$name];
-        $super = new JCallable(fn() => $level + 1 < count($chain) ? $this->renderBlock($name, $level + 1) : throw new TemplateError("Block '$name' has no parent block"));
-        $this->scopes[] = ['super' => $super];
-        try { return $chain[$level]($this); } finally { array_pop($this->scopes); }
-    }
-
-    public function lookup(string $name): mixed
-    {
-        for ($i = count($this->scopes) - 1; $i >= 0; $i--) if (array_key_exists($name, $this->scopes[$i])) return $this->scopes[$i][$name];
-        return new JUndefined($name);
-    }
-
-    public function assign(string $name, mixed $v): void
-    {
-        $this->scopes[count($this->scopes) - 1][$name] = $v;
-    }
-
-    public function bind(array $targets, mixed $it): void
-    {
-        if (count($targets) === 1) { $this->assign($targets[0], $it); return; }
-        $vals = self::iterable($it);
-        foreach ($targets as $k => $t) $this->assign($t, $vals[$k] ?? new JUndefined($t));
+        $saved = $this->c['super'] ?? null;
+        $had = array_key_exists('super', $this->c);
+        $this->c['super'] = new JCallable(fn() => $level + 1 < count($chain) ? $this->renderBlock($name, $level + 1) : throw new TemplateError("Block '$name' has no parent block"));
+        try {
+            return $chain[$level]($this);
+        } finally {
+            if ($had) $this->c['super'] = $saved; else unset($this->c['super']);
+        }
     }
 
     /** the items a loop goes over: a list's, a dict's keys, a string's characters */
@@ -103,11 +132,11 @@ final class Runtime
 
     public function attr(mixed $o, string $name): mixed
     {
-        if ($o instanceof JUndefined) throw new TemplateError("'" . ($o->name ?: 'value') . "' is undefined (its attribute '$name')");
         if ($o instanceof JDict) {
             if (array_key_exists($name, $o->items)) return $o->items[$name];
             return $this->method($o, $name) ?? new JUndefined($name);
         }
+        if ($o instanceof JUndefined) throw new TemplateError("'" . ($o->name ?: 'value') . "' is undefined (its attribute '$name')");
         if ($o instanceof JNamespace) return array_key_exists($name, $o->items) ? $o->items[$name] : new JUndefined($name);
         if (is_array($o) && preg_match('/^\d+$/', $name)) return $o[(int)$name] ?? new JUndefined($name);
         return $this->method($o, $name) ?? new JUndefined($name);
@@ -307,6 +336,7 @@ final class Runtime
 
     public static function eq(mixed $a, mixed $b): bool
     {
+        if (is_string($a) && is_string($b)) return $a === $b;
         if ($a instanceof JUndefined || $b instanceof JUndefined) return $a instanceof JUndefined && $b instanceof JUndefined;
         $na = is_int($a) || is_float($a) || is_bool($a);
         $nb = is_int($b) || is_float($b) || is_bool($b);

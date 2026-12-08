@@ -40,25 +40,25 @@ $env->addGlobal('greet', fn(string $who) => "Hello, $who");                     
 
 ## Speed
 
-A template is parsed once and turned into closures; rendering calls closures. Text is appended without a call, the `loop` variable is only built for loops
-that mention it, and the `Environment` keeps one `Template` per source (calling `fromString()` for every render costs one `sha1`).
+A template is compiled to PHP source, once per source: statements and expressions are inlined, `for` is `foreach`, the variables of loops and macros are PHP locals,
+the top level lives in the context array (as in jinja2), text is appended as string literals. The generated file is cached and `include`d, so opcache holds the executable
+form. The `Environment` keeps one `Template` per source (calling `fromString()` for every render costs one `sha1`).
 
-`php bench/bench.php` and `research/venv/bin/python research/bench.py` (same templates, same data; outputs are byte-identical) on this machine
-(PHP 8.5.12, Python 3.12.3 with jinja2 3.1.6 sandboxed, templates compiled once; renders per second):
+`php bench/bench.php` and `research/venv/bin/python research/bench.py` (same templates and data, byte-identical output) on this machine (PHP 8.5.12, Python 3.12.3 with
+jinja2 3.1.6 sandboxed, templates compiled once; renders per second):
 
-| | PHP | PHP opcache + tracing JIT | Python jinja2 |
+| | PHP | PHP with tracing JIT | Python jinja2 |
 |---|---:|---:|---:|
-| Qwen2.5 chat template, 29 messages with tool calls, 5 tools | 2,030 | 3,180 | 2,470 |
-| loop-heavy: 500 rows, namespace counter, filters, `loop.*` | 235 | 346 | 144 |
-| compile the chat template | 900 | 1,390 | 97 |
+| Qwen2.5 chat template, 29 messages with tool calls, 5 tools | 3,700 | 7,280 | 2,500 |
+| loop-heavy: 500 rows, namespace counter, filters, `loop.*` | 480 | 917 | 139 |
+| compile the chat template (parse and generate) | 735 | 1,010 | 99 |
 
-Without the JIT the chat template renders at about 0.8x the speed of jinja2, the loop template at 1.6x. The profile is flat (variable lookup, attribute
-access, closure calls); turning the tree into generated PHP code would be the next step if it matters.
+Without the JIT: 1.5x jinja2 on the chat template and 3.5x on the loop template.
 
 ### Caching compiled templates
 
-The parsed template (a PHP array literal, `<?php return [...];`) is cached, so a new process skips the parse; closures are built from it on load.
-(This is not generated executable code: the closure building at load is cheap, but a PHP source generator would remove it.)
+The cache file is the generated PHP code (`<?php return ['body' => static function (Runtime $r): string {...}, 'blocks' => [...]];`), so a new process skips parsing
+and code generation, and opcache keeps the executable form.
 
 `cache:` is a directory (`FilesystemCache`), `false`, a PSR-16 `Psr\SimpleCache\CacheInterface`, or null for the default. The default directory is the first
 writable of `$CHARM_JINJA_CACHE` (`0` disables), `$XDG_CACHE_HOME/charm/jinja`, `~/.cache/charm/jinja`, `sys_get_temp_dir()/charm-jinja-<uid>`; if none is
@@ -69,7 +69,7 @@ writable (or writing fails later) templates are kept in memory and `$env->cacheS
 - A template from a `Loader` that is `Stamped` (`DirectoryLoader`) is keyed by directory, name, mtime and size: a fresh hit is one `stat`, the source is
   not read. Caveat: an edit within the same second that keeps the size is missed. `strictReload: true` hashes the contents instead (reads the file at every
   load); `autoReload: false` never checks (not even a `stat`); the cache is then only emptied by deleting the directory.
-- A PSR-16 cache stores the PHP source of the tree under a PSR-16-safe key (`charm_jinja_<sha1>`) and `eval`s it once per process. Use it when there is no
+- A PSR-16 cache stores the generated PHP source under a PSR-16-safe key (`charm_jinja_<sha1>`) and `eval`s it once per process. Use it when there is no
   writable directory shared between processes. The filesystem cache is the default because only a real PHP file is kept by opcache (no parse, no `eval`).
 - No dependency on `psr/*`: the interfaces appear only in types and `instanceof` (`psr/simple-cache` and `psr/log` are in `suggest`). An optional
   `logger:` (PSR-3) hears about compiles (debug) and a cache that cannot be written (warning).
@@ -101,8 +101,7 @@ The ledger: `yes` = covered by the corpus, `not yet` = refused with a `TemplateE
 
 Known differences from Python that no template of the corpus depends on: tuples are lists (they print as `[1, 2]`, not `(1, 2)`); dict keys are
 strings (`{1: 'a'}` prints `{'1': 'a'}`); integers are PHP's 64-bit ones; `round()` rounds half to even on the binary value PHP sees, which can differ from
-Python in the last place for decimals like 2.675; blocks are not scoped (a block sees the variables of the place where its parent puts it).
-Block `{% block %}` bodies inside a `for` see the loop variables, which jinja2 does not allow without `scoped`.
+Python in the last place for decimals like 2.675.
 
 ## Tests
 

@@ -133,32 +133,32 @@ final class Environment
 
     private function options(): string
     {
-        return ($this->trimBlocks ? 't' : 'f') . ($this->lstripBlocks ? 't' : 'f');
+        return 'php1' . ($this->trimBlocks ? 't' : 'f') . ($this->lstripBlocks ? 't' : 'f');
     }
 
     private function compile(string $key, \Closure $source): Template
     {
         $cache = $this->cache;
-        $psrKey = 'charm_jinja_' . $key;
+        $set = null;
         if ($cache instanceof FilesystemCache) {
-            $tree = $cache->load($key);
-        } elseif ($cache !== null) {   // (PSR-16: the PHP source of the tree, evaluated once per process)
-            $php = $cache->get($psrKey);
-            $tree = is_string($php) ? eval(substr($php, 6)) : null;
-        } else {
-            $tree = null;
+            $set = $cache->load($key);
+        } elseif ($cache !== null) {   // (PSR-16: the PHP source, evaluated once per process)
+            $php = $cache->get('charm_jinja_' . $key);
+            $set = is_string($php) ? eval(substr($php, 5)) : null;
         }
-        if (!is_array($tree)) {
+        if (!is_array($set)) {
             $tree = (new Parser($source(), $this->trimBlocks, $this->lstripBlocks))->parse();
+            $php = (new Compiler())->generate($tree);
             $this->logger?->debug('charm/jinja: compiled a template', ['key' => $key]);
             if ($cache instanceof FilesystemCache) {
                 $before = $cache->status();
-                $cache->store($key, $tree);
+                $cache->store($key, $php);
                 if ($cache->status() !== $before) $this->logger?->warning('charm/jinja: the cache cannot be written, templates are kept in memory only (' . $cache->status() . ')');
+            } elseif ($cache !== null) {
+                $cache->set('charm_jinja_' . $key, $php);
             }
-            if ($cache !== null && !$cache instanceof FilesystemCache) $cache->set($psrKey, FilesystemCache::source($tree));
+            $set = eval(substr($php, 5));
         }
-        [$body, $blocks] = (new Compiler())->template($tree);
-        return new Template($this, $body, $blocks);
+        return new Template($this, $set['body'], $set['blocks']);
     }
 }

@@ -40,8 +40,8 @@ final class Template
     {
         $r = new Runtime($this->env);
         $r->start([]);
-        $before = $r->scopes[0];
+        $before = $r->c;
         $this->run($r);
-        return new JDict(array_filter(array_diff_key($r->scopes[0], $before), fn($k) => !str_starts_with((string)$k, '_'), ARRAY_FILTER_USE_KEY));
+        return new JDict(array_filter(array_diff_key($r->c, $before), fn($k) => !str_starts_with((string)$k, '_'), ARRAY_FILTER_USE_KEY));
     }
 }

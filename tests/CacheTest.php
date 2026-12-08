@@ -128,7 +128,7 @@ final class CacheTest extends TestCase
         $procs = [];
         for ($i = 0; $i < 6; $i++) $procs[] = proc_open([PHP_BINARY, '-r', $script], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes[$i]);
         $cache = new FilesystemCache($dir);
-        $key = sha1(Environment::VERSION . 'ff' . "\0string\0" . $src);
+        $key = sha1(Environment::VERSION . 'php1ff' . "\0string\0" . $src);
         $seen = 0;
         $alive = true;
         while ($alive) {   // read while they write
@@ -184,7 +184,7 @@ final class CacheTest extends TestCase
         $this->assertCount(1, $psr->data);
         $key = array_key_first($psr->data);
         $this->assertMatchesRegularExpression('/^[A-Za-z0-9_.]{1,64}$/', $key);
-        $this->assertStringStartsWith('<?php return ', $psr->data[$key]);
+        $this->assertStringStartsWith('<?php', $psr->data[$key]);
         $e2 = new Environment(cache: $psr);
         $this->assertSame('2', $e2->fromString('{{ x }}')->render(['x' => 2]));
         $e2->fromString('{{ x }}');
